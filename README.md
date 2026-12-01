@@ -4,7 +4,9 @@
 
 - **Vendor / Manufacturer**: Forgery (`Frgy`)
 - **Plugin Code**: `Mnl9`
-- **Formats**: VST3 (`Instrument | Synth | Fx`) & Standalone
+- **Formats**: VST3 (`Instrument | Synth | Fx`), CLAP (`com.forgery.monolith`), & Standalone
+
+![Monolith UI](docs/monolith-ui.png)
 
 ---
 
