@@ -1,0 +1,317 @@
+#include "DualMorphVoice.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace monolith::dsp {
+
+void DualMorphVoice::XConvBand::setFreq(float freqHz, float q, float sr) noexcept {
+    const float fc = clampf(freqHz, 30.0f, sr * 0.43f);
+    g = fastTanPi(fc / sr);
+    k = 1.0f / clampf(q, 0.4f, 12.0f);
+    a1 = 1.0f / (1.0f + g * (g + k));
+    a2 = g * a1;
+    a3 = g * a2;
+}
+
+void DualMorphVoice::XConvBand::processBand(float inL, float inR, float& bpL, float& bpR) noexcept {
+    const float v3L = inL - ic2L;
+    const float v1L = a1 * ic1L + a2 * v3L;
+    const float v2L = ic2L + a2 * ic1L + a3 * v3L;
+    ic1L = sanitize(2.0f * v1L - ic1L);
+    ic2L = sanitize(2.0f * v2L - ic2L);
+    bpL = v1L;
+
+    const float v3R = inR - ic2R;
+    const float v1R = a1 * ic1R + a2 * v3R;
+    const float v2R = ic2R + a2 * ic1R + a3 * v3R;
+    ic1R = sanitize(2.0f * v1R - ic1R);
+    ic2R = sanitize(2.0f * v2R - ic2R);
+    bpR = v1R;
+}
+
+void DualMorphVoice::prepare(double sampleRate, int voiceIndex) {
+    sr = std::max(8000.0, sampleRate);
+    voiceIdx = voiceIndex;
+    rng.seed(0x13572468u + static_cast<uint32_t>(voiceIndex) * 997u);
+
+    layerA.prepare(sr, static_cast<uint32_t>(voiceIndex * 2 + 1));
+    layerB.prepare(sr, static_cast<uint32_t>(voiceIndex * 2 + 2));
+
+    static constexpr std::array<float, 4> kBandFreqs { 180.0f, 620.0f, 1900.0f, 5400.0f };
+    for (int i = 0; i < 4; ++i) {
+        xconvA[static_cast<size_t>(i)].setFreq(kBandFreqs[static_cast<size_t>(i)], 2.2f, static_cast<float>(sr));
+        xconvB[static_cast<size_t>(i)].setFreq(kBandFreqs[static_cast<size_t>(i)], 2.2f, static_cast<float>(sr));
+    }
+
+    reset();
+}
+
+void DualMorphVoice::reset() {
+    layerA.reset();
+    layerB.reset();
+    for (auto& b : xconvA) b.reset();
+    for (auto& b : xconvB) b.reset();
+
+    stage = Stage::Idle;
+    gateOpen = false;
+    envLevel = 0.0f;
+    ageCounter = 0;
+    mpeBendSt = 0.0f;
+    mpePressure = 0.0f;
+    mpeSlide = 0.0f;
+    driftPhaseA = rng.nextFloat();
+    driftPhaseB = rng.nextFloat();
+    driftValA = 0.0f;
+    driftValB = 0.0f;
+}
+
+void DualMorphVoice::noteOn(int note, float velocity, int channel, float unisonDetuneCents, float panPos) {
+    midiNote = note;
+    midiChannel = channel;
+    velocityGain = clampf(velocity, 0.05f, 1.0f);
+    unisonCents = unisonDetuneCents;
+    voicePan = clamp01(panPos);
+    gateOpen = true;
+    stage = Stage::Attack;
+    ageCounter = 0;
+    mpeBendSt = 0.0f;
+    mpePressure = 0.0f;
+    mpeSlide = 0.0f;
+
+    const uint32_t trigSeed = static_cast<uint32_t>(note * 131 + voiceIdx * 37 + channel * 17);
+    layerA.triggerNote(trigSeed);
+    layerB.triggerNote(trigSeed + 503u);
+}
+
+void DualMorphVoice::noteOff() {
+    gateOpen = false;
+    if (stage != Stage::Idle)
+        stage = Stage::Release;
+}
+
+void DualMorphVoice::forceSilent() {
+    gateOpen = false;
+    stage = Stage::Idle;
+    envLevel = 0.0f;
+}
+
+void DualMorphVoice::setUnisonOffsets(float detuneCents, float panPos) noexcept {
+    unisonCents = detuneCents;
+    voicePan = clamp01(panPos);
+}
+
+void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
+                                      const MicrotonalTuning& tuning,
+                                      const float* extInL, const float* extInR,
+                                      float stereoSpread, float voiceScale,
+                                      float* outL, float* outR, int numSamples) noexcept {
+    if (stage == Stage::Idle || numSamples <= 0)
+        return;
+
+    const float invSr = 1.0f / static_cast<float>(sr);
+    const float atkStep = invSr / std::max(0.002f, vp.ampAttackSec);
+    const float relCoeff = std::exp(-6.9f * invSr / std::max(0.015f, vp.ampReleaseSec));
+    const float xconvEnvDecay = std::exp(-invSr / 0.014f);
+
+    const float mx = clamp01(vp.morphX);
+    const float my = clamp01(vp.morphY);
+    const float gainA = fastCos01(mx * 0.25f) * vp.aLevel;
+    const float gainB = fastSin01(mx * 0.25f) * vp.bLevel;
+
+    const float p = lerpf(0.5f, voicePan, clamp01(stereoSpread));
+    const float panL = fastCos01(p * 0.25f) * 1.4142135f * voiceScale;
+    const float panR = fastSin01(p * 0.25f) * 1.4142135f * voiceScale;
+    const float velModGain = velocityGain * (1.0f + 0.25f * mpePressure);
+
+    const bool runA = vp.aEnabled;
+    const bool runB = vp.bEnabled;
+    const bool bothEnabled = runA && runB;
+    const bool needXConv = bothEnabled && ((vp.morphMode == 3) || (vp.morphMode == 0 && my > 0.45f));
+
+    constexpr int kChunk = 64;
+    for (int offset = 0; offset < numSamples; offset += kChunk) {
+        if (stage == Stage::Idle)
+            break;
+
+        const int slice = std::min(kChunk, numSamples - offset);
+
+        // Advance per-voice slow analog drift once per slice
+        const float sliceDt = static_cast<float>(slice) * invSr;
+        driftPhaseA += (0.07f + 0.03f * static_cast<float>(voiceIdx)) * sliceDt;
+        driftPhaseB += (0.09f + 0.025f * static_cast<float>(voiceIdx)) * sliceDt;
+        if (driftPhaseA >= 1.0f) { driftPhaseA -= 1.0f; driftTargetA = rng.nextBipolar(); }
+        if (driftPhaseB >= 1.0f) { driftPhaseB -= 1.0f; driftTargetB = rng.nextBipolar(); }
+        const float driftAlpha = clamp01(0.0004f * static_cast<float>(slice));
+        driftValA += driftAlpha * (driftTargetA - driftValA);
+        driftValB += driftAlpha * (driftTargetB - driftValB);
+
+        const float driftCentsA = driftValA * 18.0f * clamp01(vp.analogDrift);
+        const float driftCentsB = driftValB * 21.0f * clamp01(vp.analogDrift);
+
+        const float baseBend = vp.globalBendSt + mpeBendSt;
+        const float semiA = baseBend + vp.aPitchSt + (vp.aFineCents + unisonCents + driftCentsA) * 0.01f;
+        const float semiB = baseBend + vp.bPitchSt + (vp.bFineCents + unisonCents * 1.03f + driftCentsB) * 0.01f;
+
+        EngineParams epA;
+        if (runA) {
+            epA.algo    = vp.aAlgo;
+            epA.freqHz  = tuning.getFrequency(midiNote, semiA);
+            epA.tone    = clamp01(vp.aTone + 0.25f * mpeSlide);
+            epA.texture = clamp01(vp.aTexture + 0.25f * mpePressure);
+            layerA.prepareBlock(epA);
+        }
+
+        EngineParams epB;
+        if (runB) {
+            epB.algo    = vp.bAlgo;
+            epB.freqHz  = tuning.getFrequency(midiNote, semiB);
+            epB.tone    = clamp01(vp.bTone + 0.25f * mpeSlide);
+            epB.texture = clamp01(vp.bTexture + 0.25f * mpePressure);
+            layerB.prepareBlock(epB);
+        }
+
+        for (int s = 0; s < slice; ++s) {
+            ++ageCounter;
+            if (stage == Stage::Attack) {
+                envLevel += atkStep;
+                if (envLevel >= 1.0f) {
+                    envLevel = 1.0f;
+                    stage = gateOpen ? Stage::Sustain : Stage::Release;
+                }
+            } else if (stage == Stage::Sustain) {
+                if (!gateOpen)
+                    stage = Stage::Release;
+            } else if (stage == Stage::Release) {
+                envLevel *= relCoeff;
+                if (envLevel < 1.0e-5f) {
+                    envLevel = 0.0f;
+                    stage = Stage::Idle;
+                    break;
+                }
+            }
+
+            if (!runA && !runB)
+                continue;
+
+            const int idx = offset + s;
+            const float inL = extInL ? extInL[idx] : 0.0f;
+            const float inR = extInR ? extInR[idx] : 0.0f;
+
+            float morphedL = 0.0f, morphedR = 0.0f;
+
+            if (bothEnabled) {
+                epA.extInL = inL; epA.extInR = inR;
+                epB.extInL = inL; epB.extInR = inR;
+
+                float aL = 0.0f, aR = 0.0f, bL = 0.0f, bR = 0.0f;
+                layerA.processSample(epA, aL, aR);
+                layerB.processSample(epB, bL, bR);
+
+                const float scaledAL = aL * vp.aLevel;
+                const float scaledAR = aR * vp.aLevel;
+                const float scaledBL = bL * vp.bLevel;
+                const float scaledBR = bR * vp.bLevel;
+
+                const float blendL = aL * gainA + bL * gainB;
+                const float blendR = aR * gainA + bR * gainB;
+
+                const float ringL = fastTanh((scaledAL * scaledBL) * 2.4f);
+                const float ringR = fastTanh((scaledAR * scaledBR) * 2.4f);
+
+                float xconvL = 0.0f, xconvR = 0.0f;
+                if (needXConv) {
+                    for (int b = 0; b < 4; ++b) {
+                        float bpAL, bpAR, bpBL, bpBR;
+                        xconvA[static_cast<size_t>(b)].processBand(scaledAL, scaledAR, bpAL, bpAR);
+                        xconvB[static_cast<size_t>(b)].processBand(scaledBL, scaledBR, bpBL, bpBR);
+
+                        auto& stA = xconvA[static_cast<size_t>(b)];
+                        auto& stB = xconvB[static_cast<size_t>(b)];
+
+                        const float absAL = std::abs(bpAL), absAR = std::abs(bpAR);
+                        const float absBL = std::abs(bpBL), absBR = std::abs(bpBR);
+
+                        stA.envL = absAL > stA.envL ? lerpf(stA.envL, absAL, 0.25f) : stA.envL * xconvEnvDecay;
+                        stA.envR = absAR > stA.envR ? lerpf(stA.envR, absAR, 0.25f) : stA.envR * xconvEnvDecay;
+                        stB.envL = absBL > stB.envL ? lerpf(stB.envL, absBL, 0.25f) : stB.envL * xconvEnvDecay;
+                        stB.envR = absBR > stB.envR ? lerpf(stB.envR, absBR, 0.25f) : stB.envR * xconvEnvDecay;
+
+                        const float convAL = bpAL * clampf(stB.envL * 3.8f, 0.0f, 2.2f);
+                        const float convAR = bpAR * clampf(stB.envR * 3.8f, 0.0f, 2.2f);
+                        const float convBL = bpBL * clampf(stA.envL * 3.8f, 0.0f, 2.2f);
+                        const float convBR = bpBR * clampf(stA.envR * 3.8f, 0.0f, 2.2f);
+
+                        xconvL += lerpf(convAL, convBL, mx);
+                        xconvR += lerpf(convAR, convBR, mx);
+                    }
+                    xconvL = fastTanh(xconvL * 1.4f);
+                    xconvR = fastTanh(xconvR * 1.4f);
+                }
+
+                switch (vp.morphMode) {
+                    case 0: {
+                        if (my <= 0.5f) {
+                            const float rAmt = my * 2.0f;
+                            morphedL = lerpf(blendL, ringL, rAmt * 0.85f);
+                            morphedR = lerpf(blendR, ringR, rAmt * 0.85f);
+                        } else {
+                            const float cAmt = (my - 0.5f) * 2.0f;
+                            morphedL = lerpf(lerpf(blendL, ringL, 0.85f), xconvL, cAmt);
+                            morphedR = lerpf(lerpf(blendR, ringR, 0.85f), xconvR, cAmt);
+                        }
+                        break;
+                    }
+                    case 1: {
+                        const float drive = 1.0f + 1.8f * my;
+                        morphedL = fastTanh(blendL * drive);
+                        morphedR = fastTanh(blendR * drive);
+                        break;
+                    }
+                    case 2: {
+                        morphedL = lerpf(blendL, ringL, my);
+                        morphedR = lerpf(blendR, ringR, my);
+                        break;
+                    }
+                    case 3: {
+                        morphedL = lerpf(blendL, xconvL, my);
+                        morphedR = lerpf(blendR, xconvR, my);
+                        break;
+                    }
+                    default:
+                        morphedL = blendL;
+                        morphedR = blendR;
+                        break;
+                }
+            } else if (runA) {
+                epA.extInL = inL; epA.extInR = inR;
+                float aL = 0.0f, aR = 0.0f;
+                layerA.processSample(epA, aL, aR);
+                morphedL = aL * vp.aLevel;
+                morphedR = aR * vp.aLevel;
+            } else {
+                epB.extInL = inL; epB.extInR = inR;
+                float bL = 0.0f, bR = 0.0f;
+                layerB.processSample(epB, bL, bR);
+                morphedL = bL * vp.bLevel;
+                morphedR = bR * vp.bLevel;
+            }
+
+            const float envAmp = envLevel * velModGain;
+            outL[idx] += sanitize(morphedL * panL * envAmp);
+            outR[idx] += sanitize(morphedR * panR * envAmp);
+        }
+    }
+}
+
+void DualMorphVoice::renderSample(const VoiceRenderParams& vp,
+                                  const MicrotonalTuning& tuning,
+                                  float extInL, float extInR,
+                                  float stereoSpread,
+                                  float& outL, float& outR) noexcept {
+    outL = 0.0f;
+    outR = 0.0f;
+    renderBlockAccum(vp, tuning, &extInL, &extInR, stereoSpread, 1.0f, &outL, &outR, 1);
+}
+
+} // namespace monolith::dsp

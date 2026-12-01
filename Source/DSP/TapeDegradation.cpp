@@ -1,0 +1,150 @@
+#include "TapeDegradation.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace monolith::dsp {
+
+void TapeDegradation::prepare(double sampleRate) {
+    sr = std::max(8000.0, sampleRate);
+    invSr = 1.0f / static_cast<float>(sr);
+    rng.seed(0x54415045u);
+    reset();
+}
+
+void TapeDegradation::reset() {
+    bufL.fill(0.0f);
+    bufR.fill(0.0f);
+    writeIdx = 0;
+    wowPhaseL = 0.0f;
+    wowPhaseR = 0.22f;
+    flutterPhaseL = 0.0f;
+    flutterPhaseR = 0.41f;
+    dropoutSamplesLeft = 0;
+    dropoutTargetGain = 1.0f;
+    dropoutEnv = 1.0f;
+    wearLpL = wearLpR = 0.0f;
+    preHistL = preHistR = 0.0f;
+    deHistL = deHistR = 0.0f;
+    decCounter = 0.0f;
+    holdL = holdR = 0.0f;
+    decLpL = decLpR = 0.0f;
+}
+
+void TapeDegradation::processBlock(float* left, float* right, int numSamples, const TapeParams& p) noexcept {
+    constexpr int mask = kDelayBufSize - 1;
+    const float wowAmt = clamp01(p.wow);
+    const float wearAmt = clamp01(p.wear);
+    const float satAmt = clamp01(p.sat);
+    const float decAmt = clamp01(p.decimate);
+
+    const float baseDelay = 0.012f * static_cast<float>(sr);
+    const float wowDepth  = wowAmt * 0.0045f * static_cast<float>(sr);
+    const float fltDepth  = wowAmt * 0.00055f * static_cast<float>(sr);
+
+    const float drive = 1.0f + 5.5f * satAmt * satAmt;
+    const float invSqrtDrive = 1.0f / std::sqrt(drive);
+    const float bias  = 0.22f * satAmt;
+    const float biasOffset = fastTanh(bias);
+
+    const float decStep = 1.0f + 22.0f * (decAmt * decAmt);
+    const float dropoutProb = (wearAmt * wearAmt) * 0.0018f;
+    const float satMix = clamp01(satAmt * 1.4f);
+    const float decMix = clamp01(decAmt * 2.5f);
+
+    auto readTape = [&](const std::array<float, kDelayBufSize>& buf, float delaySamples) noexcept -> float {
+        const float d = clampf(delaySamples, 2.0f, static_cast<float>(kDelayBufSize - 6));
+        const float readPos = static_cast<float>(writeIdx) - d;
+        const float fl = std::floor(readPos);
+        const int i1 = static_cast<int>(fl) & mask;
+        const float frac = readPos - fl;
+        const int i0 = (i1 - 1) & mask;
+        const int i2 = (i1 + 1) & mask;
+        const int i3 = (i1 + 2) & mask;
+        return cubicHermite(buf[static_cast<size_t>(i0)],
+                            buf[static_cast<size_t>(i1)],
+                            buf[static_cast<size_t>(i2)],
+                            buf[static_cast<size_t>(i3)],
+                            frac);
+    };
+
+    for (int i = 0; i < numSamples; ++i) {
+        bufL[static_cast<size_t>(writeIdx)] = left[i];
+        bufR[static_cast<size_t>(writeIdx)] = right[i];
+
+        wowPhaseL += 0.42f * invSr;
+        wowPhaseR += 0.435f * invSr;
+        flutterPhaseL += 6.7f * invSr;
+        flutterPhaseR += 7.1f * invSr;
+        if (wowPhaseL >= 1.0f) wowPhaseL -= 1.0f;
+        if (wowPhaseR >= 1.0f) wowPhaseR -= 1.0f;
+        if (flutterPhaseL >= 1.0f) flutterPhaseL -= 1.0f;
+        if (flutterPhaseR >= 1.0f) flutterPhaseR -= 1.0f;
+
+        float xL = left[i];
+        float xR = right[i];
+        if (wowAmt > 0.002f) {
+            const float modL = fastSin01(wowPhaseL) * wowDepth
+                             + (fastSin01(flutterPhaseL) + 0.4f * fastSin01(flutterPhaseL * 1.73f)) * fltDepth;
+            const float modR = fastSin01(wowPhaseR) * wowDepth
+                             + (fastSin01(flutterPhaseR) + 0.4f * fastSin01(flutterPhaseR * 1.69f)) * fltDepth;
+            xL = readTape(bufL, baseDelay + modL);
+            xR = readTape(bufR, baseDelay + modR);
+        }
+
+        if (dropoutSamplesLeft <= 0) {
+            dropoutTargetGain = 1.0f;
+            if (wearAmt > 0.01f && rng.nextFloat() < dropoutProb) {
+                dropoutSamplesLeft = static_cast<int>((0.008f + 0.045f * rng.nextFloat()) * static_cast<float>(sr));
+                dropoutTargetGain = lerpf(0.75f, 0.08f, wearAmt * (0.4f + 0.6f * rng.nextFloat()));
+            }
+        } else {
+            --dropoutSamplesLeft;
+        }
+        dropoutEnv += 0.008f * (dropoutTargetGain - dropoutEnv);
+
+        if (wearAmt > 0.01f) {
+            const float grit = (rng.nextFloat() < (0.003f * wearAmt)) ? rng.nextBipolar() * 0.14f * wearAmt : 0.0f;
+            const float hiss = rng.nextBipolar() * 0.0035f * wearAmt;
+            const float lpAlpha = lerpf(0.14f, 0.96f, dropoutEnv);
+            wearLpL = sanitize(wearLpL + lpAlpha * ((xL * dropoutEnv + grit + hiss) - wearLpL));
+            wearLpR = sanitize(wearLpR + lpAlpha * ((xR * dropoutEnv + grit + hiss) - wearLpR));
+            xL = lerpf(xL, wearLpL, wearAmt);
+            xR = lerpf(xR, wearLpR, wearAmt);
+        }
+
+        if (satAmt > 0.005f) {
+            const float preL = xL + 0.35f * satAmt * (xL - preHistL);
+            const float preR = xR + 0.35f * satAmt * (xR - preHistR);
+            preHistL = xL;
+            preHistR = xR;
+
+            const float satL = (fastTanh(preL * drive + bias) - biasOffset) * invSqrtDrive;
+            const float satR = (fastTanh(preR * drive + bias) - biasOffset) * invSqrtDrive;
+
+            deHistL = sanitize(deHistL + 0.65f * (satL - deHistL));
+            deHistR = sanitize(deHistR + 0.65f * (satR - deHistR));
+            xL = lerpf(xL, deHistL, satMix);
+            xR = lerpf(xR, deHistR, satMix);
+        }
+
+        if (decAmt > 0.005f) {
+            decCounter += 1.0f;
+            if (decCounter >= decStep) {
+                decCounter -= decStep;
+                holdL = xL;
+                holdR = xR;
+            }
+            decLpL = sanitize(decLpL + 0.55f * (holdL - decLpL));
+            decLpR = sanitize(decLpR + 0.55f * (holdR - decLpR));
+            xL = lerpf(xL, decLpL, decMix);
+            xR = lerpf(xR, decLpR, decMix);
+        }
+
+        left[i]  = sanitize(xL);
+        right[i] = sanitize(xR);
+        writeIdx = (writeIdx + 1) & mask;
+    }
+}
+
+} // namespace monolith::dsp

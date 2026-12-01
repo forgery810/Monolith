@@ -1,0 +1,148 @@
+cmake_minimum_required(VERSION 3.22)
+project(Monolith VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(FetchContent)
+
+FetchContent_Declare(
+    JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG        8.0.8
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(JUCE)
+
+FetchContent_Declare(
+    clap-juce-extensions
+    GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+    GIT_TAG        3837f4a6ed2ab0ba46aba69ae5b7041c7c64ce74
+    GIT_SUBMODULES_RECURSE TRUE
+)
+FetchContent_MakeAvailable(clap-juce-extensions)
+
+set(MONOLITH_DSP_SOURCES
+    Source/DSP/MicrotonalTuning.cpp
+    Source/DSP/EngineAlgorithms.cpp
+    Source/DSP/DualMorphVoice.cpp
+    Source/DSP/PolyDroneSynth.cpp
+    Source/DSP/SpectralEngine.cpp
+    Source/DSP/TapeDegradation.cpp
+    Source/DSP/DualFilterMatrix.cpp
+    Source/DSP/AbyssalReverb.cpp
+    Source/DSP/Modulators.cpp
+    Source/DSP/ModulationMatrix.cpp
+    Source/State/SceneManager.cpp
+)
+
+set(MONOLITH_UI_SOURCES
+    Source/UI/BrutalistLookAndFeel.cpp
+    Source/UI/ModulatedKnob.cpp
+    Source/UI/MorphXYPad.cpp
+    Source/UI/LissajousScope.cpp
+    Source/UI/WaterfallSpectrogram.cpp
+    Source/UI/ModMatrixPanel.cpp
+    Source/UI/SceneMorphBar.cpp
+)
+
+set(MONOLITH_PLUGIN_SOURCES
+    Source/PluginProcessor.cpp
+    Source/PluginEditor.cpp
+    ${MONOLITH_DSP_SOURCES}
+    ${MONOLITH_UI_SOURCES}
+)
+
+juce_add_plugin(Monolith
+    COMPANY_NAME                "Forgery"
+    PLUGIN_MANUFACTURER_CODE    Frgy
+    PLUGIN_CODE                 Mnl9
+    PRODUCT_NAME                "Monolith"
+    FORMATS                     VST3 Standalone
+    IS_SYNTH                    TRUE
+    NEEDS_MIDI_INPUT            TRUE
+    NEEDS_MIDI_OUTPUT           FALSE
+    IS_MIDI_EFFECT              FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    VST3_CATEGORIES             Instrument Synth Fx
+    COPY_PLUGIN_AFTER_BUILD     FALSE
+)
+
+target_sources(Monolith PRIVATE ${MONOLITH_PLUGIN_SOURCES})
+
+target_include_directories(Monolith PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+)
+
+target_compile_definitions(Monolith PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    NOMINMAX
+)
+
+target_compile_options(Monolith PRIVATE
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/O2;/Oi;/Ot;/fp:fast>
+)
+
+target_link_libraries(Monolith
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)
+
+juce_generate_juce_header(Monolith)
+
+clap_juce_extensions_plugin(
+    TARGET Monolith
+    CLAP_ID "com.forgery.monolith"
+    CLAP_FEATURES instrument synthesizer "audio-effect" stereo
+)
+
+# Headless DSP Smoke & Verification Test Console Executable
+juce_add_console_app(Monolith_DspSmokeTest
+    PRODUCT_NAME "Monolith_DspSmokeTest"
+)
+
+target_sources(Monolith_DspSmokeTest PRIVATE
+    Tests/DspSmokeTest.cpp
+    ${MONOLITH_DSP_SOURCES}
+)
+
+target_include_directories(Monolith_DspSmokeTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+)
+
+target_compile_definitions(Monolith_DspSmokeTest PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    MONOLITH_BUILD_DIR="${CMAKE_BINARY_DIR}"
+    NOMINMAX
+)
+
+target_compile_options(Monolith_DspSmokeTest PRIVATE
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/O2;/Oi;/Ot;/fp:fast>
+)
+
+target_link_libraries(Monolith_DspSmokeTest
+    PRIVATE
+        juce::juce_audio_basics
+        juce::juce_audio_formats
+        juce::juce_audio_processors
+        juce::juce_dsp
+        juce::juce_core
+        juce::juce_data_structures
+        juce::juce_events
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)
+
+juce_generate_juce_header(Monolith_DspSmokeTest)

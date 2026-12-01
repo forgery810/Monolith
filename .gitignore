@@ -1,0 +1,27 @@
+# Build directories & CMake / IDE artifacts
+build/
+build-*/
+out/
+.vs/
+CMakeUserPresets.json
+*.user
+*.suo
+*.sln
+*.vcxproj*
+*.filters
+
+# Compiled binaries & plugin bundles
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
+*.so
+*.dylib
+*.vst3
+*.clap
+
+# Test outputs & OS files
+*.wav
+.DS_Store
+Thumbs.db
