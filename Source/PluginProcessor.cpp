@@ -1,0 +1,677 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "DSP/DspUtils.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace monolith {
+
+MonolithAudioProcessor::MonolithAudioProcessor()
+    : AudioProcessor(BusesProperties()
+                         .withInput("Input", juce::AudioChannelSet::stereo(), true)
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts(*this, nullptr, "MONOLITH_STATE", createParameterLayout())
+{
+    sceneManager.initFromApvts(apvts);
+    cacheParameterHandles();
+    sceneManager.recallScene(0, apvts);
+    tuning.setPreset(0);
+}
+
+MonolithAudioProcessor::~MonolithAudioProcessor() {
+    cancelPendingUpdate();
+}
+
+void MonolithAudioProcessor::cacheParameterHandles() {
+    auto bind = [&](ParamHandle& h, const char* id) {
+        h.param = apvts.getParameter(id);
+        h.rawPtr = apvts.getRawParameterValue(id);
+        h.sceneIndex = -1;
+        h.lastSeenRaw = h.rawPtr ? h.rawPtr->load(std::memory_order_relaxed) : 0.0f;
+    };
+
+    bind(cp.voiceMode,    ParamID::voiceMode);
+    bind(cp.droneLatch,   ParamID::droneLatch);
+    bind(cp.droneRoot,    ParamID::droneRoot);
+    bind(cp.unisonDetune, ParamID::unisonDetune);
+    bind(cp.stereoSpread, ParamID::stereoSpread);
+    bind(cp.analogDrift,  ParamID::analogDrift);
+    bind(cp.ampAttack,    ParamID::ampAttack);
+    bind(cp.ampRelease,   ParamID::ampRelease);
+    bind(cp.tuningPreset, ParamID::tuningPreset);
+    bind(cp.inputGain,    ParamID::inputGain);
+    bind(cp.masterGain,   ParamID::masterGain);
+
+    bind(cp.aEnabled, ParamID::aEnabled);
+    bind(cp.aAlgo,    ParamID::aAlgo);
+    bind(cp.aPitch,   ParamID::aPitch);
+    bind(cp.aFine,    ParamID::aFine);
+    bind(cp.aTone,    ParamID::aTone);
+    bind(cp.aTexture, ParamID::aTexture);
+    bind(cp.aLevel,   ParamID::aLevel);
+
+    bind(cp.bEnabled, ParamID::bEnabled);
+    bind(cp.bAlgo,    ParamID::bAlgo);
+    bind(cp.bPitch,   ParamID::bPitch);
+    bind(cp.bFine,    ParamID::bFine);
+    bind(cp.bTone,    ParamID::bTone);
+    bind(cp.bTexture, ParamID::bTexture);
+    bind(cp.bLevel,   ParamID::bLevel);
+
+    bind(cp.morphX,    ParamID::morphX);
+    bind(cp.morphY,    ParamID::morphY);
+    bind(cp.morphMode, ParamID::morphMode);
+
+    bind(cp.specEnabled, ParamID::specEnabled);
+    bind(cp.specFreeze,  ParamID::specFreeze);
+    bind(cp.specSmear,   ParamID::specSmear);
+    bind(cp.specShift,   ParamID::specShift);
+    bind(cp.specTilt,    ParamID::specTilt);
+    bind(cp.specMix,     ParamID::specMix);
+
+    bind(cp.tapeEnabled,  ParamID::tapeEnabled);
+    bind(cp.tapeWow,      ParamID::tapeWow);
+    bind(cp.tapeWear,     ParamID::tapeWear);
+    bind(cp.tapeSat,      ParamID::tapeSat);
+    bind(cp.tapeDecimate, ParamID::tapeDecimate);
+
+    bind(cp.fltEnabled,  ParamID::fltEnabled);
+    bind(cp.fltTopology, ParamID::fltTopology);
+    bind(cp.flt1Type,    ParamID::flt1Type);
+    bind(cp.flt1Cutoff,  ParamID::flt1Cutoff);
+    bind(cp.flt1Res,     ParamID::flt1Res);
+    bind(cp.flt2Type,    ParamID::flt2Type);
+    bind(cp.flt2Cutoff,  ParamID::flt2Cutoff);
+    bind(cp.flt2Res,     ParamID::flt2Res);
+    bind(cp.fltDrive,    ParamID::fltDrive);
+
+    bind(cp.revEnabled,   ParamID::revEnabled);
+    bind(cp.revSize,      ParamID::revSize);
+    bind(cp.revDecay,     ParamID::revDecay);
+    bind(cp.revDamp,      ParamID::revDamp);
+    bind(cp.revShimmer,   ParamID::revShimmer);
+    bind(cp.revLoopPitch, ParamID::revLoopPitch);
+    bind(cp.revMix,       ParamID::revMix);
+
+    bind(cp.modEnabled, ParamID::modEnabled);
+    bind(cp.lfo1Rate,   ParamID::lfo1Rate);
+    bind(cp.lfo1Shape,  ParamID::lfo1Shape);
+    bind(cp.lfo2Rate,   ParamID::lfo2Rate);
+    bind(cp.lfo2Shape,  ParamID::lfo2Shape);
+    bind(cp.chaosType,  ParamID::chaosType);
+    bind(cp.chaosSpeed, ParamID::chaosSpeed);
+    bind(cp.turingRate, ParamID::turingRate);
+    bind(cp.turingLock, ParamID::turingLock);
+    bind(cp.turingSlew, ParamID::turingSlew);
+    bind(cp.envAttack,  ParamID::envAttack);
+    bind(cp.envRelease, ParamID::envRelease);
+    bind(cp.envSource,  ParamID::envSource);
+
+    bind(cp.sceneMorph, ParamID::sceneMorph);
+
+    std::array<std::pair<const char*, ParamHandle*>, 55> allHandles {{
+        { ParamID::unisonDetune, &cp.unisonDetune },
+        { ParamID::stereoSpread, &cp.stereoSpread },
+        { ParamID::analogDrift,  &cp.analogDrift },
+        { ParamID::ampAttack,    &cp.ampAttack },
+        { ParamID::ampRelease,   &cp.ampRelease },
+        { ParamID::aAlgo,        &cp.aAlgo },
+        { ParamID::aPitch,       &cp.aPitch },
+        { ParamID::aFine,        &cp.aFine },
+        { ParamID::aTone,        &cp.aTone },
+        { ParamID::aTexture,     &cp.aTexture },
+        { ParamID::aLevel,       &cp.aLevel },
+        { ParamID::bAlgo,        &cp.bAlgo },
+        { ParamID::bPitch,       &cp.bPitch },
+        { ParamID::bFine,        &cp.bFine },
+        { ParamID::bTone,        &cp.bTone },
+        { ParamID::bTexture,     &cp.bTexture },
+        { ParamID::bLevel,       &cp.bLevel },
+        { ParamID::morphX,       &cp.morphX },
+        { ParamID::morphY,       &cp.morphY },
+        { ParamID::morphMode,    &cp.morphMode },
+        { ParamID::specFreeze,   &cp.specFreeze },
+        { ParamID::specSmear,    &cp.specSmear },
+        { ParamID::specShift,    &cp.specShift },
+        { ParamID::specTilt,     &cp.specTilt },
+        { ParamID::specMix,      &cp.specMix },
+        { ParamID::tapeWow,      &cp.tapeWow },
+        { ParamID::tapeWear,     &cp.tapeWear },
+        { ParamID::tapeSat,      &cp.tapeSat },
+        { ParamID::tapeDecimate, &cp.tapeDecimate },
+        { ParamID::fltTopology,  &cp.fltTopology },
+        { ParamID::flt1Type,     &cp.flt1Type },
+        { ParamID::flt1Cutoff,   &cp.flt1Cutoff },
+        { ParamID::flt1Res,      &cp.flt1Res },
+        { ParamID::flt2Type,     &cp.flt2Type },
+        { ParamID::flt2Cutoff,   &cp.flt2Cutoff },
+        { ParamID::flt2Res,      &cp.flt2Res },
+        { ParamID::fltDrive,     &cp.fltDrive },
+        { ParamID::revSize,      &cp.revSize },
+        { ParamID::revDecay,     &cp.revDecay },
+        { ParamID::revDamp,      &cp.revDamp },
+        { ParamID::revShimmer,   &cp.revShimmer },
+        { ParamID::revLoopPitch, &cp.revLoopPitch },
+        { ParamID::revMix,       &cp.revMix },
+        { ParamID::lfo1Rate,     &cp.lfo1Rate },
+        { ParamID::lfo1Shape,    &cp.lfo1Shape },
+        { ParamID::lfo2Rate,     &cp.lfo2Rate },
+        { ParamID::lfo2Shape,    &cp.lfo2Shape },
+        { ParamID::chaosType,    &cp.chaosType },
+        { ParamID::chaosSpeed,   &cp.chaosSpeed },
+        { ParamID::turingRate,   &cp.turingRate },
+        { ParamID::turingLock,   &cp.turingLock },
+        { ParamID::turingSlew,   &cp.turingSlew },
+        { ParamID::envAttack,    &cp.envAttack },
+        { ParamID::envRelease,   &cp.envRelease },
+        { ParamID::envSource,    &cp.envSource }
+    }};
+
+    const auto& orderIds = sceneManager.getParamOrderIds();
+    sceneOrderedHandles.clear();
+    sceneOrderedHandles.resize(orderIds.size(), nullptr);
+    sceneMorphedNorms.assign(orderIds.size(), 0.0f);
+
+    for (size_t i = 0; i < orderIds.size(); ++i) {
+        for (auto& pair : allHandles) {
+            if (orderIds[i] == pair.first) {
+                pair.second->sceneIndex = static_cast<int>(i);
+                sceneOrderedHandles[i] = pair.second;
+                if (pair.second->param)
+                    sceneMorphedNorms[i] = pair.second->param->getValue();
+                break;
+            }
+        }
+    }
+}
+
+float MonolithAudioProcessor::getNorm(const ParamHandle& h) const noexcept {
+    if (sceneOverrideActive.load(std::memory_order_acquire) &&
+        h.sceneIndex >= 0 &&
+        h.sceneIndex < static_cast<int>(sceneMorphedNorms.size())) {
+        return sceneMorphedNorms[static_cast<size_t>(h.sceneIndex)];
+    }
+    if (h.param && h.rawPtr) {
+        return h.param->convertTo0to1(h.rawPtr->load(std::memory_order_relaxed));
+    }
+    return 0.0f;
+}
+
+float MonolithAudioProcessor::getNatural(const ParamHandle& h) const noexcept {
+    if (sceneOverrideActive.load(std::memory_order_acquire) &&
+        h.sceneIndex >= 0 &&
+        h.sceneIndex < static_cast<int>(sceneMorphedNorms.size()) &&
+        h.param) {
+        return h.param->convertFrom0to1(sceneMorphedNorms[static_cast<size_t>(h.sceneIndex)]);
+    }
+    return h.rawPtr ? h.rawPtr->load(std::memory_order_relaxed) : 0.0f;
+}
+
+float MonolithAudioProcessor::getModulated(const ParamHandle& h, ModTarget tgt) const noexcept {
+    if (!h.param)
+        return 0.0f;
+    const float baseNorm = getNorm(h);
+    return modMatrix.applyModulation(baseNorm, tgt, h.param->getNormalisableRange());
+}
+
+int MonolithAudioProcessor::getIntChoice(const ParamHandle& h) const noexcept {
+    return static_cast<int>(std::round(getNatural(h)));
+}
+
+void MonolithAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerBlock*/) {
+    polySynth.prepare(sampleRate);
+    spectralEngine.prepare(sampleRate);
+    tapeDegradation.prepare(sampleRate);
+    dualFilter.prepare(sampleRate);
+    abyssalReverb.prepare(sampleRate);
+    modBank.prepare(sampleRate);
+
+    setLatencySamples(spectralEngine.getLatencySamples());
+    lastSynthPeak = 0.0f;
+
+    activeAudioFxOrder  = fxOrderPacked.load(std::memory_order_acquire);
+    pendingAudioFxOrder = activeAudioFxOrder;
+    reorderPhase        = 0;
+    reorderGain         = 1.0f;
+    reorderFadeStep     = 1.0f / std::max(64.0f, static_cast<float>(sampleRate * 0.006));
+}
+
+void MonolithAudioProcessor::releaseResources() {
+}
+
+bool MonolithAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+
+    const auto& inSet = layouts.getMainInputChannelSet();
+    return inSet == juce::AudioChannelSet::disabled()
+        || inSet == juce::AudioChannelSet::mono()
+        || inSet == juce::AudioChannelSet::stereo();
+}
+
+void MonolithAudioProcessor::handleMidiEvent(const juce::MidiMessage& msg) {
+    if (msg.isNoteOn()) {
+        polySynth.handleNoteOn(msg.getChannel(), msg.getNoteNumber(), msg.getFloatVelocity());
+    } else if (msg.isNoteOff()) {
+        polySynth.handleNoteOff(msg.getChannel(), msg.getNoteNumber());
+    } else if (msg.isPitchWheel()) {
+        polySynth.handlePitchBend(msg.getChannel(), msg.getPitchWheelValue());
+    } else if (msg.isChannelPressure()) {
+        const float p = static_cast<float>(msg.getChannelPressureValue()) / 127.0f;
+        midiAftertouch = p;
+        polySynth.handleChannelPressure(msg.getChannel(), p);
+    } else if (msg.isAftertouch()) {
+        const float p = static_cast<float>(msg.getAfterTouchValue()) / 127.0f;
+        midiAftertouch = p;
+        polySynth.handleChannelPressure(msg.getChannel(), p);
+    } else if (msg.isController()) {
+        const int cc = msg.getControllerNumber();
+        const float val = static_cast<float>(msg.getControllerValue()) / 127.0f;
+        if (cc == 64) {
+            polySynth.handleSustainPedal(msg.getControllerValue() >= 64);
+        } else if (cc == 1) {
+            midiModWheel = val;
+        } else if (cc == 74) {
+            midiSlideCC74 = val;
+            polySynth.handleSlideCC74(msg.getChannel(), val);
+        } else if (cc == 120 || cc == 123) {
+            polySynth.allNotesOff();
+        }
+    } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
+        polySynth.allNotesOff();
+    }
+}
+
+void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
+    juce::ScopedNoDenormals noDenormals;
+
+    auto mainIn  = getBusBuffer(buffer, true, 0);
+    auto mainOut = getBusBuffer(buffer, false, 0);
+
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples <= 0 || mainOut.getNumChannels() < 2)
+        return;
+
+    // Sync microtonal preset changes if selected via DAW/UI
+    const int tuningChoice = getIntChoice(cp.tuningPreset);
+    if (tuningChoice != lastTuningChoice) {
+        lastTuningChoice = tuningChoice;
+        if (tuningChoice != 6) // 6 = Custom (.scl/.kbm), preserved when loaded
+            tuning.setPreset(tuningChoice);
+    }
+
+    // Check if scene_morph moved (either DAW automation or Scene bar)
+    const float sceneMorphVal = cp.sceneMorph.rawPtr
+        ? cp.sceneMorph.rawPtr->load(std::memory_order_relaxed)
+        : 0.0f;
+
+    if (sceneManager.evaluateMorphIfChanged(sceneMorphVal, sceneMorphedNorms)) {
+        sceneOverrideActive.store(true, std::memory_order_release);
+        triggerAsyncUpdate();
+    } else if (sceneOverrideActive.load(std::memory_order_acquire) &&
+               !applyingSceneFromMsg.load(std::memory_order_acquire)) {
+        // Detect if user manually turned a knob while sceneOverrideActive was still settling
+        for (auto* h : sceneOrderedHandles) {
+            if (h && h->rawPtr) {
+                const float cur = h->rawPtr->load(std::memory_order_relaxed);
+                if (std::abs(cur - h->lastSeenRaw) > 1.0e-4f) {
+                    sceneOverrideActive.store(false, std::memory_order_release);
+                    break;
+                }
+            }
+        }
+    }
+    for (auto* h : sceneOrderedHandles) {
+        if (h && h->rawPtr)
+            h->lastSeenRaw = h->rawPtr->load(std::memory_order_relaxed);
+    }
+
+    const int inChannels = mainIn.getNumChannels();
+    const float* inPtrL = inChannels >= 1 ? mainIn.getReadPointer(0) : nullptr;
+    const float* inPtrR = inChannels >= 2 ? mainIn.getReadPointer(1) : inPtrL;
+
+    float* outL = mainOut.getWritePointer(0);
+    float* outR = mainOut.getWritePointer(1);
+
+    const float inGain = dsp::dbToGain(getNatural(cp.inputGain));
+    const float masterGain = dsp::dbToGain(getNatural(cp.masterGain));
+
+    float blockOutPeakL = 0.0f;
+    float blockOutPeakR = 0.0f;
+    float blockInPeak   = 0.0f;
+
+    auto midiIt = midiMessages.begin();
+    const auto midiEnd = midiMessages.end();
+
+    constexpr int kSubChunk = 64;
+    std::array<float, kSubChunk> extL {};
+    std::array<float, kSubChunk> extR {};
+
+    polySynth.setVoiceMode(getIntChoice(cp.voiceMode), getNatural(cp.droneLatch) > 0.5f);
+
+    for (int offset = 0; offset < numSamples; offset += kSubChunk) {
+        const int chunk = std::min(kSubChunk, numSamples - offset);
+
+        // Process MIDI events falling inside this sub-block
+        while (midiIt != midiEnd && (*midiIt).samplePosition < offset + chunk) {
+            handleMidiEvent((*midiIt).getMessage());
+            ++midiIt;
+        }
+
+        // Copy external input slice before overwriting mainOut (safe if input/output share buffers)
+        float chunkExtPeak = 0.0f;
+        for (int s = 0; s < chunk; ++s) {
+            const int idx = offset + s;
+            const float l = inPtrL ? (inPtrL[idx] * inGain) : 0.0f;
+            const float r = inPtrR ? (inPtrR[idx] * inGain) : 0.0f;
+            extL[static_cast<size_t>(s)] = l;
+            extR[static_cast<size_t>(s)] = r;
+            chunkExtPeak = std::max({ chunkExtPeak, std::abs(l), std::abs(r) });
+        }
+        blockInPeak = std::max(blockInPeak, chunkExtPeak);
+
+        // 1. Tick Modulators & evaluate Modulation Matrix
+        const bool modOn = getNatural(cp.modEnabled) > 0.5f;
+        if (modOn) {
+            dsp::ModulatorParams mp;
+            mp.lfo1Rate   = getNatural(cp.lfo1Rate);
+            mp.lfo1Shape  = getIntChoice(cp.lfo1Shape);
+            mp.lfo2Rate   = getNatural(cp.lfo2Rate);
+            mp.lfo2Shape  = getIntChoice(cp.lfo2Shape);
+            mp.chaosType  = getIntChoice(cp.chaosType);
+            mp.chaosSpeed = getNatural(cp.chaosSpeed);
+            mp.turingRate = getNatural(cp.turingRate);
+            mp.turingLock = getNatural(cp.turingLock);
+            mp.turingSlew = getNatural(cp.turingSlew);
+            mp.envAttack  = getNatural(cp.envAttack);
+            mp.envRelease = getNatural(cp.envRelease);
+            mp.envSource  = getIntChoice(cp.envSource);
+
+            modBank.setMidiModInputs(midiAftertouch, midiModWheel, midiSlideCC74);
+            modBank.process(mp, chunk, lastSynthPeak, chunkExtPeak);
+            modMatrix.evaluateBlock(modBank);
+        } else {
+            modMatrix.clearOffsets();
+        }
+
+        // 2. Render Poly / Monolith Drone Synth
+        dsp::SynthControlState sc;
+        sc.voiceMode         = getIntChoice(cp.voiceMode);
+        sc.droneLatch        = getNatural(cp.droneLatch) > 0.5f;
+        sc.droneRootNote     = getIntChoice(cp.droneRoot);
+        sc.unisonDetuneCents = getModulated(cp.unisonDetune, ModTarget::UnisonDetune);
+        sc.stereoSpread      = getModulated(cp.stereoSpread, ModTarget::StereoSpread);
+
+        auto& vp = sc.voiceParams;
+        vp.aEnabled      = getNatural(cp.aEnabled) > 0.5f;
+        vp.aAlgo         = getIntChoice(cp.aAlgo);
+        vp.aPitchSt      = getModulated(cp.aPitch, ModTarget::APitch);
+        vp.aFineCents    = getModulated(cp.aFine, ModTarget::AFine);
+        vp.aTone         = getModulated(cp.aTone, ModTarget::ATone);
+        vp.aTexture      = getModulated(cp.aTexture, ModTarget::ATexture);
+        vp.aLevel        = getModulated(cp.aLevel, ModTarget::ALevel);
+
+        vp.bEnabled      = getNatural(cp.bEnabled) > 0.5f;
+        vp.bAlgo         = getIntChoice(cp.bAlgo);
+        vp.bPitchSt      = getModulated(cp.bPitch, ModTarget::BPitch);
+        vp.bFineCents    = getModulated(cp.bFine, ModTarget::BFine);
+        vp.bTone         = getModulated(cp.bTone, ModTarget::BTone);
+        vp.bTexture      = getModulated(cp.bTexture, ModTarget::BTexture);
+        vp.bLevel        = getModulated(cp.bLevel, ModTarget::BLevel);
+
+        vp.morphX        = getModulated(cp.morphX, ModTarget::MorphX);
+        vp.morphY        = getModulated(cp.morphY, ModTarget::MorphY);
+        vp.morphMode     = getIntChoice(cp.morphMode);
+        vp.analogDrift   = getModulated(cp.analogDrift, ModTarget::AnalogDrift);
+        vp.ampAttackSec  = getNatural(cp.ampAttack);
+        vp.ampReleaseSec = getNatural(cp.ampRelease);
+
+        float* chunkOutL = outL + offset;
+        float* chunkOutR = outR + offset;
+
+        polySynth.renderBlock(sc, tuning, extL.data(), extR.data(), chunkOutL, chunkOutR, chunk);
+
+        float chunkSynthPeak = 0.0f;
+        for (int s = 0; s < chunk; ++s)
+            chunkSynthPeak = std::max({ chunkSynthPeak, std::abs(chunkOutL[s]), std::abs(chunkOutR[s]) });
+        lastSynthPeak = chunkSynthPeak;
+
+        // 3-6. Dynamic Reorderable Lower-Deck FX Chain (Spectral / Tape / Dual Filter / Abyssal Reverb)
+        const uint32_t desiredOrder = fxOrderPacked.load(std::memory_order_acquire);
+        if (desiredOrder != activeAudioFxOrder && desiredOrder != pendingAudioFxOrder) {
+            pendingAudioFxOrder = desiredOrder;
+            reorderPhase = 1;
+        } else if (reorderPhase == 0 && desiredOrder != activeAudioFxOrder) {
+            pendingAudioFxOrder = desiredOrder;
+            reorderPhase = 1;
+        }
+
+        const auto fxOrder = unpackFxOrder(activeAudioFxOrder);
+        for (int stageIdx : fxOrder) {
+            switch (static_cast<FxStage>(stageIdx)) {
+                case FxStage::Spectral: {
+                    dsp::SpectralParams sp;
+                    sp.enabled = getNatural(cp.specEnabled) > 0.5f;
+                    sp.freeze  = getNatural(cp.specFreeze) > 0.5f;
+                    sp.smear   = getModulated(cp.specSmear, ModTarget::SpecSmear);
+                    sp.shiftSt = getModulated(cp.specShift, ModTarget::SpecShift);
+                    sp.tilt    = getModulated(cp.specTilt, ModTarget::SpecTilt);
+                    sp.mix     = getModulated(cp.specMix, ModTarget::SpecMix);
+                    spectralEngine.processBlock(chunkOutL, chunkOutR, chunk, sp, &waterfallFifo);
+                    break;
+                }
+                case FxStage::Tape: {
+                    if (getNatural(cp.tapeEnabled) > 0.5f) {
+                        dsp::TapeParams tp;
+                        tp.wow      = getModulated(cp.tapeWow, ModTarget::TapeWow);
+                        tp.wear     = getModulated(cp.tapeWear, ModTarget::TapeWear);
+                        tp.sat      = getModulated(cp.tapeSat, ModTarget::TapeSat);
+                        tp.decimate = getModulated(cp.tapeDecimate, ModTarget::TapeDecimate);
+                        tapeDegradation.processBlock(chunkOutL, chunkOutR, chunk, tp);
+                    }
+                    break;
+                }
+                case FxStage::Filter: {
+                    if (getNatural(cp.fltEnabled) > 0.5f) {
+                        dsp::FilterMatrixParams fp;
+                        fp.topology   = getIntChoice(cp.fltTopology);
+                        fp.flt1Type   = getIntChoice(cp.flt1Type);
+                        fp.flt1Cutoff = getModulated(cp.flt1Cutoff, ModTarget::Flt1Cutoff);
+                        fp.flt1Res    = getModulated(cp.flt1Res, ModTarget::Flt1Res);
+                        fp.flt2Type   = getIntChoice(cp.flt2Type);
+                        fp.flt2Cutoff = getModulated(cp.flt2Cutoff, ModTarget::Flt2Cutoff);
+                        fp.flt2Res    = getModulated(cp.flt2Res, ModTarget::Flt2Res);
+                        fp.drive      = getModulated(cp.fltDrive, ModTarget::FltDrive);
+                        dualFilter.processBlock(chunkOutL, chunkOutR, chunk, fp);
+                    }
+                    break;
+                }
+                case FxStage::Reverb: {
+                    if (getNatural(cp.revEnabled) > 0.5f) {
+                        dsp::ReverbParams rp;
+                        rp.size        = getModulated(cp.revSize, ModTarget::RevSize);
+                        rp.decay       = getModulated(cp.revDecay, ModTarget::RevDecay);
+                        rp.damp        = getModulated(cp.revDamp, ModTarget::RevDamp);
+                        rp.shimmer     = getModulated(cp.revShimmer, ModTarget::RevShimmer);
+                        rp.loopPitchSt = loopPitchSemitones(getIntChoice(cp.revLoopPitch));
+                        rp.mix         = getModulated(cp.revMix, ModTarget::RevMix);
+                        abyssalReverb.processBlock(chunkOutL, chunkOutR, chunk, rp);
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        // 7. Master gain, click-free reorder fade, soft safety ceiling limiter, and telemetry capture
+        for (int s = 0; s < chunk; ++s) {
+            if (reorderPhase == 1) {
+                reorderGain -= reorderFadeStep;
+                if (reorderGain <= 0.0f) {
+                    reorderGain = 0.0f;
+                    activeAudioFxOrder = pendingAudioFxOrder;
+                    reorderPhase = 2;
+                }
+            } else if (reorderPhase == 2) {
+                reorderGain += reorderFadeStep;
+                if (reorderGain >= 1.0f) {
+                    reorderGain = 1.0f;
+                    reorderPhase = 0;
+                }
+            }
+
+            const float effectiveGain = masterGain * reorderGain;
+            const float l = dsp::sanitizeFinite(dsp::softLimit(chunkOutL[s] * effectiveGain, 0.98f));
+            const float r = dsp::sanitizeFinite(dsp::softLimit(chunkOutR[s] * effectiveGain, 0.98f));
+            chunkOutL[s] = l;
+            chunkOutR[s] = r;
+            blockOutPeakL = std::max(blockOutPeakL, std::abs(l));
+            blockOutPeakR = std::max(blockOutPeakR, std::abs(r));
+        }
+
+        scopeFifo.push(chunkOutL, chunkOutR, chunk);
+    }
+
+    // Flush any remaining MIDI events if any
+    while (midiIt != midiEnd) {
+        handleMidiEvent((*midiIt).getMessage());
+        ++midiIt;
+    }
+
+    peakOutL.store(blockOutPeakL, std::memory_order_relaxed);
+    peakOutR.store(blockOutPeakR, std::memory_order_relaxed);
+    peakIn.store(blockInPeak, std::memory_order_relaxed);
+}
+
+void MonolithAudioProcessor::handleAsyncUpdate() {
+    float morphPos = 0.0f;
+    if (sceneManager.consumePendingUiSync(morphPos)) {
+        applyingSceneFromMsg.store(true, std::memory_order_release);
+        sceneManager.applyMorphToApvts(morphPos, apvts);
+        for (auto* h : sceneOrderedHandles) {
+            if (h && h->rawPtr)
+                h->lastSeenRaw = h->rawPtr->load(std::memory_order_relaxed);
+        }
+        sceneOverrideActive.store(false, std::memory_order_release);
+        applyingSceneFromMsg.store(false, std::memory_order_release);
+    }
+}
+
+void MonolithAudioProcessor::recallSceneImmediate(int sceneIndex) {
+    currentProgramIdx = std::max(0, std::min(3, sceneIndex));
+    applyingSceneFromMsg.store(true, std::memory_order_release);
+    sceneManager.recallScene(currentProgramIdx, apvts);
+    for (auto* h : sceneOrderedHandles) {
+        if (h && h->rawPtr)
+            h->lastSeenRaw = h->rawPtr->load(std::memory_order_relaxed);
+    }
+    sceneOverrideActive.store(false, std::memory_order_release);
+    applyingSceneFromMsg.store(false, std::memory_order_release);
+}
+
+void MonolithAudioProcessor::captureSceneImmediate(int sceneIndex) {
+    sceneManager.captureScene(sceneIndex, apvts);
+}
+
+void MonolithAudioProcessor::setCurrentProgram(int index) {
+    recallSceneImmediate(index);
+}
+
+const juce::String MonolithAudioProcessor::getProgramName(int index) {
+    return sceneManager.getSceneName(index);
+}
+
+void MonolithAudioProcessor::changeProgramName(int index, const juce::String& newName) {
+    sceneManager.setSceneName(index, newName);
+}
+
+void MonolithAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
+    auto root = std::make_unique<juce::XmlElement>("MonolithPluginState");
+    root->setAttribute("theme", uiThemeIndex.load(std::memory_order_relaxed));
+    const auto ord = getFxOrder();
+    root->setAttribute("fxOrder",
+                       juce::String(ord[0]) + "," + juce::String(ord[1]) + ","
+                       + juce::String(ord[2]) + "," + juce::String(ord[3]));
+
+    auto apvtsState = apvts.copyState();
+    if (auto apvtsXml = apvtsState.createXml())
+        root->addChildElement(apvtsXml.release());
+
+    if (auto modXml = modMatrix.toXml())
+        root->addChildElement(modXml.release());
+
+    if (auto sceneXml = sceneManager.toXml())
+        root->addChildElement(sceneXml.release());
+
+    auto* tuningXml = root->createNewChildElement("Tuning");
+    tuningXml->setAttribute("preset", tuning.getCurrentPreset());
+    if (!tuning.getSclText().empty())
+        tuningXml->setAttribute("scl", juce::String(tuning.getSclText()));
+    if (!tuning.getKbmText().empty())
+        tuningXml->setAttribute("kbm", juce::String(tuning.getKbmText()));
+
+    copyXmlToBinary(*root, destData);
+}
+
+void MonolithAudioProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    std::unique_ptr<juce::XmlElement> root(getXmlFromBinary(data, sizeInBytes));
+    if (!root || !root->hasTagName("MonolithPluginState"))
+        return;
+
+    setUiTheme(root->getIntAttribute("theme", 0));
+
+    const auto fxOrderStr = root->getStringAttribute("fxOrder");
+    if (fxOrderStr.isNotEmpty()) {
+        auto tokens = juce::StringArray::fromTokens(fxOrderStr, ",", "");
+        if (tokens.size() == 4) {
+            std::array<int, 4> ord {};
+            for (int i = 0; i < 4; ++i)
+                ord[static_cast<size_t>(i)] = tokens[i].getIntValue();
+            if (isValidFxOrder(ord))
+                setFxOrder(ord);
+            else
+                resetFxOrder();
+        } else {
+            resetFxOrder();
+        }
+    } else {
+        resetFxOrder();
+    }
+
+    if (auto* apvtsXml = root->getChildByName(apvts.state.getType())) {
+        apvts.replaceState(juce::ValueTree::fromXml(*apvtsXml));
+    }
+
+    if (auto* modXml = root->getChildByName("ModMatrix"))
+        modMatrix.fromXml(*modXml);
+
+    if (auto* sceneXml = root->getChildByName("Scenes"))
+        sceneManager.fromXml(*sceneXml, apvts);
+
+    if (auto* tuningXml = root->getChildByName("Tuning")) {
+        const int preset = tuningXml->getIntAttribute("preset", 0);
+        const auto scl = tuningXml->getStringAttribute("scl");
+        const auto kbm = tuningXml->getStringAttribute("kbm");
+        if (scl.isNotEmpty())
+            tuning.loadSclFromString(scl.toStdString(), "Saved.scl");
+        else
+            tuning.setPreset(preset);
+        if (kbm.isNotEmpty())
+            tuning.loadKbmFromString(kbm.toStdString(), "Saved.kbm");
+        lastTuningChoice = tuning.getCurrentPreset();
+    }
+
+    sceneOverrideActive.store(false, std::memory_order_release);
+}
+
+juce::AudioProcessorEditor* MonolithAudioProcessor::createEditor() {
+    return new MonolithAudioProcessorEditor(*this);
+}
+
+} // namespace monolith
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
+    return new monolith::MonolithAudioProcessor();
+}
