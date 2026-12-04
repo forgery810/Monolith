@@ -4,7 +4,7 @@
 
 - **Vendor / Manufacturer**: Forgery (`Frgy`)
 - **Plugin Code**: `Mnl9`
-- **Formats**: VST3 (`Instrument | Synth | Fx`), CLAP (`com.forgery.monolith`), & Standalone
+- **Formats**: VST3 (`Instrument | Synth | Fx`), AU (macOS), CLAP (`com.forgery.monolith`), & Standalone
 
 ![Monolith UI](docs/monolith-ui.png)
 
@@ -74,7 +74,7 @@ Master Output + Soft Safety Limiter ──► Lissajous Phase Scope & Peak Telem
 - **Drag & Right-Click Assignment**: Drag any modulator badge (`L1`, `L2`, `CX`, `CY`, `CZ`, `TR`, `EV`, `MP`) onto any knob or the X/Y pad, right-click any knob to assign/adjust/clear routes, or open the **MATRIX** overlay drawer. Every modulated knob displays animated bipolar range rings (`-100%` dashed grey to `+100%` solid white).
 
 ### 4. Preset Browser, Morphable Scenes I–IV, Undo/Redo & Panic
-- **Compact Preset Browser**: Step through 6 built-in factory patches (`Lab-09 Default`, `Init Clean`, `Submerged Hydrophone`, `Geiger Fallout`, `Glass Cathedral`, `Iron Foundry`) and user `.monolith` presets (`%APPDATA%\Forgery\Monolith\Presets`) with `<` / `>`, `SAVE`, and `INIT`. Presets store all parameters, all 4 scenes, modulation routes, FX chain order, theme, and loaded `.scl`/`.kbm` tuning.
+- **Compact Preset Browser**: Step through 6 built-in factory patches (`Lab-09 Default`, `Init Clean`, `Submerged Hydrophone`, `Geiger Fallout`, `Glass Cathedral`, `Iron Foundry`) and user `.monolith` presets (`%APPDATA%\Forgery\Monolith\Presets` on Windows, `~/Library/Application Support/Forgery/Monolith/Presets` on macOS) with `<` / `>`, `SAVE`, and `INIT`. Presets store all parameters, all 4 scenes, modulation routes, FX chain order, theme, and loaded `.scl`/`.kbm` tuning.
 - **4 Morphable Performance Scenes (`I–IV`)**: Pre-loaded with `HYDROPHONE`, `RADIATION`, `GLASS MONOLITH`, and `IRON CATHEDRAL`. Arm **CAPTURE** (or right-click any scene button) to store your current state into a slot, right-click a scene button to **Rename** it inline, and sweep smoothly across all 4 states using the **Scene Morph** slider (with click-free generator, morph-mode, and filter transitions).
 - **Undo / Redo & Panic**: Header `UNDO` / `REDO` buttons (`Ctrl+Z` / `Ctrl+Y`) track parameter edits, scene recalls, and preset loads; **PANIC** immediately kills all active voices, clears reverb/spectral/delay tails, and disarms `DRONE LATCH` and `SPECTRAL FREEZE`.
 
@@ -97,5 +97,40 @@ cmake --build "c:\Users\tyson\Work\MPC Plugins\Monolith\build" --config Release 
   C:\Program Files\Common Files\CLAP\
   ```
 - **Standalone** — Run `build\Monolith_artefacts\Release\Standalone\Monolith.exe`.
+
+Then rescan plugins in your DAW.
+
+---
+
+## Building & Installation (macOS Universal — Apple Silicon & Intel)
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+```
+
+> By default, CMake builds a Universal Binary (`arm64;x86_64`) targeting macOS 11.0+. For a faster single-architecture local build, pass `-DCMAKE_OSX_ARCHITECTURES=arm64` (or `x86_64`).
+
+### Installing the Plugins (AU, VST3, CLAP & Standalone)
+- **AU (Logic Pro / GarageBand)** — Copy `Monolith.component` and `Monolith FX.component` into:
+  ```
+  /Library/Audio/Plug-Ins/Components/
+  ```
+- **VST3** — Copy `Monolith.vst3` and `Monolith FX.vst3` into:
+  ```
+  /Library/Audio/Plug-Ins/VST3/
+  ```
+- **CLAP** — Copy `Monolith.clap` and `Monolith FX.clap` into:
+  ```
+  /Library/Audio/Plug-Ins/CLAP/
+  ```
+- **Standalone** — Copy `Monolith.app` into `/Applications/`.
+
+### Gatekeeper Note (Ad-Hoc Signed Releases)
+Prebuilt macOS releases are ad-hoc signed rather than Apple-notarized. Before scanning in your DAW, clear the quarantine attribute on the unzipped release folder (or on the installed bundles):
+
+```bash
+xattr -cr /path/to/Monolith-*-macOS-Universal
+```
 
 Then rescan plugins in your DAW.

@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
+
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment version")
+    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "macOS architectures (Universal Binary)")
+endif()
+
 project(Monolith VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -54,12 +60,26 @@ set(MONOLITH_PLUGIN_SOURCES
     ${MONOLITH_UI_SOURCES}
 )
 
+if(APPLE)
+    set(MONOLITH_FORMATS VST3 AU Standalone)
+    set(MONOLITH_FX_FORMATS VST3 AU)
+else()
+    set(MONOLITH_FORMATS VST3 Standalone)
+    set(MONOLITH_FX_FORMATS VST3)
+endif()
+
+set(MONOLITH_RELEASE_OPT_FLAGS
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/O2;/Oi;/Ot;/fp:fast>
+    $<$<AND:$<CXX_COMPILER_ID:Clang,AppleClang,GNU>,$<CONFIG:Release>>:-O3>
+)
+
 juce_add_plugin(Monolith
     COMPANY_NAME                "Forgery"
+    BUNDLE_ID                   "com.forgery.monolith"
     PLUGIN_MANUFACTURER_CODE    Frgy
     PLUGIN_CODE                 Mnl9
     PRODUCT_NAME                "Monolith"
-    FORMATS                     VST3 Standalone
+    FORMATS                     ${MONOLITH_FORMATS}
     IS_SYNTH                    TRUE
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
@@ -84,7 +104,7 @@ target_compile_definitions(Monolith PUBLIC
 )
 
 target_compile_options(Monolith PRIVATE
-    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/O2;/Oi;/Ot;/fp:fast>
+    ${MONOLITH_RELEASE_OPT_FLAGS}
 )
 
 target_link_libraries(Monolith
@@ -109,10 +129,11 @@ clap_juce_extensions_plugin(
 # that only route main stereo audio inputs into Effect-classified plugins
 juce_add_plugin(MonolithFX
     COMPANY_NAME                "Forgery"
+    BUNDLE_ID                   "com.forgery.monolith-fx"
     PLUGIN_MANUFACTURER_CODE    Frgy
     PLUGIN_CODE                 MnFx
     PRODUCT_NAME                "Monolith FX"
-    FORMATS                     VST3
+    FORMATS                     ${MONOLITH_FX_FORMATS}
     IS_SYNTH                    FALSE
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
@@ -137,7 +158,7 @@ target_compile_definitions(MonolithFX PUBLIC
 )
 
 target_compile_options(MonolithFX PRIVATE
-    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/O2;/Oi;/Ot;/fp:fast>
+    ${MONOLITH_RELEASE_OPT_FLAGS}
 )
 
 target_link_libraries(MonolithFX
@@ -181,7 +202,7 @@ target_compile_definitions(Monolith_DspSmokeTest PRIVATE
 )
 
 target_compile_options(Monolith_DspSmokeTest PRIVATE
-    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/O2;/Oi;/Ot;/fp:fast>
+    ${MONOLITH_RELEASE_OPT_FLAGS}
 )
 
 target_link_libraries(Monolith_DspSmokeTest
