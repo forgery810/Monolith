@@ -87,9 +87,11 @@ ModulatedKnob::ModulatedKnob(juce::AudioProcessorValueTreeState& state,
     slider.setDoubleClickReturnValue(true,
         apvts.getParameter(paramId) ? apvts.getParameter(paramId)->convertFrom0to1(apvts.getParameter(paramId)->getDefaultValue()) : 0.0f);
     slider.addMouseListener(this, false);
+    slider.onValueChange = [this]() { repaint(); };
     addAndMakeVisible(slider);
 
     attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, paramId, slider);
+    repaint();
 }
 
 ModulatedKnob::~ModulatedKnob() {
@@ -123,7 +125,7 @@ void ModulatedKnob::refreshTelemetry() {
 
 juce::String ModulatedKnob::formatCurrentValue() const {
     if (auto* p = apvts.getParameter(paramId)) {
-        const float val = p->convertFrom0to1(p->getValue());
+        const float val = static_cast<float>(slider.getValue());
         const juce::String lbl = p->getLabel();
         if (lbl == "Hz") {
             if (val >= 1000.0f)

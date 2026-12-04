@@ -11,7 +11,9 @@ SceneMorphBar::SceneMorphBar(MonolithAudioProcessor& processor)
     for (int i = 0; i < 4; ++i) {
         auto& btn = sceneButtons[static_cast<size_t>(i)];
         btn.setButtonText(juce::String(kRom[static_cast<size_t>(i)]) + " " + proc.getSceneManager().getSceneName(i));
+        btn.setTooltip("Click to recall scene  |  Right-click to rename or store current state");
         btn.onClick = [this, i]() { onSceneClicked(i); };
+        btn.addMouseListener(this, false);
         addAndMakeVisible(btn);
     }
 
@@ -35,6 +37,110 @@ SceneMorphBar::SceneMorphBar(MonolithAudioProcessor& processor)
     tick();
 }
 
+SceneMorphBar::~SceneMorphBar() {
+    commitRenameScene(false);
+    for (auto& btn : sceneButtons)
+        btn.removeMouseListener(this);
+}
+
+void SceneMorphBar::mouseDown(const juce::MouseEvent& e) {
+    if (!e.mods.isPopupMenu())
+        return;
+
+    for (int i = 0; i < 4; ++i) {
+        if (e.eventComponent == &sceneButtons[static_cast<size_t>(i)]) {
+            showSceneContextMenu(i);
+            return;
+        }
+    }
+}
+
+void SceneMorphBar::showSceneContextMenu(int index) {
+    static constexpr std::array<const char*, 4> kRom { "I", "II", "III", "IV" };
+    const juce::String rom(kRom[static_cast<size_t>(index)]);
+    const juce::String curName = proc.getSceneManager().getSceneName(index);
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader("SCENE " + rom + " // " + curName);
+    menu.addItem(1, "Store Current State to Scene " + rom);
+    menu.addItem(2, "Rename Scene " + rom + "...");
+
+    juce::Component::SafePointer<SceneMorphBar> safeThis(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sceneButtons[static_cast<size_t>(index)]),
+        [safeThis, index](int result) {
+            if (safeThis == nullptr)
+                return;
+            if (result == 1) {
+                safeThis->proc.captureSceneImmediate(index);
+                safeThis->captureButton.setToggleState(false, juce::dontSendNotification);
+                safeThis->tick();
+            } else if (result == 2) {
+                safeThis->beginRenameScene(index);
+            }
+        });
+}
+
+void SceneMorphBar::beginRenameScene(int index) {
+    commitRenameScene(false);
+    if (index < 0 || index >= 4)
+        return;
+
+    renamingSceneIndex = index;
+    renameEditor = std::make_unique<juce::TextEditor>();
+    renameEditor->setFont(BrutalistLookAndFeel::uiFont(11.0f, true));
+    renameEditor->setJustification(juce::Justification::centred);
+    renameEditor->setColour(juce::TextEditor::backgroundColourId, Palette::bayDark);
+    renameEditor->setColour(juce::TextEditor::textColourId, Palette::textPrimary);
+    renameEditor->setColour(juce::TextEditor::outlineColourId, Palette::panelBorder);
+    renameEditor->setColour(juce::TextEditor::focusedOutlineColourId, Palette::accent);
+    renameEditor->setColour(juce::TextEditor::highlightColourId, Palette::accent.withAlpha(0.35f));
+    renameEditor->setColour(juce::CaretComponent::caretColourId, Palette::accent);
+    renameEditor->setInputRestrictions(24);
+    renameEditor->setText(proc.getSceneManager().getSceneName(index), false);
+    renameEditor->selectAll();
+    renameEditor->onReturnKey = [this]() { commitRenameScene(true); };
+    renameEditor->onEscapeKey = [this]() { commitRenameScene(false); };
+    renameEditor->onFocusLost = [this]() { commitRenameScene(true); };
+
+    renameEditor->setBounds(sceneButtons[static_cast<size_t>(index)].getBounds());
+    addAndMakeVisible(*renameEditor);
+    renameEditor->grabKeyboardFocus();
+}
+
+void SceneMorphBar::commitRenameScene(bool apply) {
+    if (!renameEditor || renamingSceneIndex < 0)
+        return;
+
+    auto ed = std::move(renameEditor);
+    const int idx = renamingSceneIndex;
+    renamingSceneIndex = -1;
+
+    ed->onReturnKey = nullptr;
+    ed->onEscapeKey = nullptr;
+    ed->onFocusLost = nullptr;
+
+    if (apply) {
+        const auto newName = ed->getText().trim().toUpperCase();
+        if (newName.isNotEmpty())
+            proc.getSceneManager().setSceneName(idx, newName);
+    }
+
+    removeChildComponent(ed.get());
+    refreshSceneButtonLabels();
+    tick();
+}
+
+void SceneMorphBar::refreshSceneButtonLabels() {
+    static constexpr std::array<const char*, 4> kRom { "I", "II", "III", "IV" };
+    for (int i = 0; i < 4; ++i) {
+        auto& btn = sceneButtons[static_cast<size_t>(i)];
+        const juce::String desired = juce::String(kRom[static_cast<size_t>(i)]) + " "
+                                   + proc.getSceneManager().getSceneName(i);
+        if (btn.getButtonText() != desired)
+            btn.setButtonText(desired);
+    }
+}
+
 void SceneMorphBar::onSceneClicked(int index) {
     if (captureButton.getToggleState()) {
         proc.captureSceneImmediate(index);
@@ -52,6 +158,7 @@ void SceneMorphBar::refreshTheme() {
 }
 
 void SceneMorphBar::tick() {
+    refreshSceneButtonLabels();
     const float pos = static_cast<float>(morphSlider.getValue());
     const int nearest = static_cast<int>(std::round(pos));
 
@@ -120,6 +227,8 @@ void SceneMorphBar::resized() {
     statusLabel.setBounds(b.removeFromRight(180));
     b.removeFromRight(6);
     morphSlider.setBounds(b);
+    if (renameEditor && renamingSceneIndex >= 0 && renamingSceneIndex < 4)
+        renameEditor->setBounds(sceneButtons[static_cast<size_t>(renamingSceneIndex)].getBounds());
 }
 
 } // namespace monolith::ui

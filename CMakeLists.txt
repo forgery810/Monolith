@@ -64,7 +64,7 @@ juce_add_plugin(Monolith
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
     IS_MIDI_EFFECT              FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     VST3_CATEGORIES             Instrument Synth Fx
     COPY_PLUGIN_AFTER_BUILD     FALSE
 )
@@ -103,6 +103,59 @@ clap_juce_extensions_plugin(
     TARGET Monolith
     CLAP_ID "com.forgery.monolith"
     CLAP_FEATURES instrument synthesizer "audio-effect" stereo
+)
+
+# Dedicated Effect-classified build (IS_SYNTH FALSE) for hosts like FL Studio
+# that only route main stereo audio inputs into Effect-classified plugins
+juce_add_plugin(MonolithFX
+    COMPANY_NAME                "Forgery"
+    PLUGIN_MANUFACTURER_CODE    Frgy
+    PLUGIN_CODE                 MnFx
+    PRODUCT_NAME                "Monolith FX"
+    FORMATS                     VST3
+    IS_SYNTH                    FALSE
+    NEEDS_MIDI_INPUT            TRUE
+    NEEDS_MIDI_OUTPUT           FALSE
+    IS_MIDI_EFFECT              FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+    VST3_CATEGORIES             Fx Filter Reverb Distortion
+    COPY_PLUGIN_AFTER_BUILD     FALSE
+)
+
+target_sources(MonolithFX PRIVATE ${MONOLITH_PLUGIN_SOURCES})
+
+target_include_directories(MonolithFX PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+)
+
+target_compile_definitions(MonolithFX PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    NOMINMAX
+)
+
+target_compile_options(MonolithFX PRIVATE
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/O2;/Oi;/Ot;/fp:fast>
+)
+
+target_link_libraries(MonolithFX
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)
+
+juce_generate_juce_header(MonolithFX)
+
+clap_juce_extensions_plugin(
+    TARGET MonolithFX
+    CLAP_ID "com.forgery.monolith-fx"
+    CLAP_FEATURES "audio-effect" filter reverb distortion stereo
 )
 
 # Headless DSP Smoke & Verification Test Console Executable

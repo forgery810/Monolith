@@ -83,6 +83,7 @@ float SoundEngine::ModalResonator::process(float x) noexcept {
 void SoundEngine::prepare(double sampleRate, uint32_t seedOffset) {
     sr = std::max(8000.0, sampleRate);
     invSr = 1.0f / static_cast<float>(sr);
+    algoFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.012));
     rng.seed(0x4D4F4E4Fu + seedOffset * 7919u);
 
     delayBufL.assign(kMaxDelaySamples, 0.0f);
@@ -129,6 +130,45 @@ void SoundEngine::reset() {
     ptDetectedFreq = 110.0f;
     toneLpL = toneLpR = 0.0f;
     blockPrepared = false;
+    activeAlgo = -1;
+    pendingAlgo = -1;
+    algoFadePhase = 0;
+    algoFadeGain = 1.0f;
+    dcL.reset();
+    dcR.reset();
+}
+
+void SoundEngine::resetAlgorithmState(int oldAlgo, int newAlgo) noexcept {
+    // Only zero the large delay buffers when entering/leaving delay-based algorithms (0: Bowed Waveguide, 15: Feedback Tank)
+    if (oldAlgo == 0 || oldAlgo == 15 || newAlgo == 0 || newAlgo == 15) {
+        std::fill(delayBufL.begin(), delayBufL.end(), 0.0f);
+        std::fill(delayBufR.begin(), delayBufR.end(), 0.0f);
+        delayWriteIdx = 0;
+        wgLpL = wgLpR = 0.0f;
+    }
+
+    fmFeedback.fill(0.0f);
+    for (auto& f : formantFilters) f.reset();
+    for (auto& m : modalL) m.reset();
+    for (auto& m : modalR) m.reset();
+    for (int i = 0; i < 8; ++i) {
+        vocEnvL[static_cast<size_t>(i)] = 0.0f;
+        vocEnvR[static_cast<size_t>(i)] = 0.0f;
+        vocAnalysis[static_cast<size_t>(i)].reset();
+        vocSynthesis[static_cast<size_t>(i)].reset();
+    }
+
+    geigerEnvL = geigerEnvR = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        pinkStateL[i] = 0.0f;
+        pinkStateR[i] = 0.0f;
+    }
+    crushHoldL = crushHoldR = 0.0f;
+    crushCounter = 0.0f;
+    for (auto& b : bubbles) b = Bubble{};
+
+    osLpL = osLpR = 0.0f;
+    toneLpL = toneLpR = 0.0f;
     dcL.reset();
     dcR.reset();
 }
@@ -139,14 +179,32 @@ void SoundEngine::triggerNote(uint32_t seedOffset) {
         phasesL[static_cast<size_t>(i)] = rng.nextFloat();
         phasesR[static_cast<size_t>(i)] = wrapPhase(phasesL[static_cast<size_t>(i)] + 0.17f + 0.09f * rng.nextFloat());
     }
+    activeAlgo = -1;
+    pendingAlgo = -1;
+    algoFadePhase = 0;
+    algoFadeGain = 1.0f;
     blockPrepared = false;
 }
 
 void SoundEngine::prepareBlock(const EngineParams& p) noexcept {
+    if (activeAlgo < 0) {
+        activeAlgo = p.algo;
+        pendingAlgo = p.algo;
+        algoFadePhase = 0;
+        algoFadeGain = 1.0f;
+    } else if (p.algo != activeAlgo) {
+        pendingAlgo = p.algo;
+        if (algoFadePhase != 1)
+            algoFadePhase = 1;
+    }
+    prepareBlockForAlgo(p, activeAlgo);
+}
+
+void SoundEngine::prepareBlockForAlgo(const EngineParams& p, int algo) noexcept {
     blockPrepared = true;
     const float srF = static_cast<float>(sr);
 
-    switch (p.algo) {
+    switch (algo) {
         case 0: {
             const float f = clampf(p.freqHz, 18.0f, srF * 0.25f);
             cachedBowDelayL = clampf(srF / f - 0.5f, 4.0f, static_cast<float>(kMaxDelaySamples - 8));
@@ -221,13 +279,45 @@ void SoundEngine::prepareBlock(const EngineParams& p) noexcept {
 }
 
 void SoundEngine::processSample(const EngineParams& p, float& outL, float& outR) noexcept {
+    if (activeAlgo < 0) {
+        activeAlgo = p.algo;
+        pendingAlgo = p.algo;
+        algoFadePhase = 0;
+        algoFadeGain = 1.0f;
+    } else if (p.algo != activeAlgo && p.algo != pendingAlgo) {
+        pendingAlgo = p.algo;
+        if (algoFadePhase != 1)
+            algoFadePhase = 1;
+    }
+
     if (!blockPrepared)
-        prepareBlock(p);
+        prepareBlockForAlgo(p, activeAlgo);
+
+    if (algoFadePhase == 1) {
+        algoFadeGain -= algoFadeStep;
+        if (algoFadeGain <= 0.0f) {
+            algoFadeGain = 0.0f;
+            const int oldAlgo = activeAlgo;
+            activeAlgo = pendingAlgo;
+            resetAlgorithmState(oldAlgo, activeAlgo);
+            prepareBlockForAlgo(p, activeAlgo);
+            algoFadePhase = 2;
+        }
+    } else if (algoFadePhase == 2) {
+        algoFadeGain += algoFadeStep;
+        if (algoFadeGain >= 1.0f) {
+            algoFadeGain = 1.0f;
+            if (pendingAlgo != activeAlgo)
+                algoFadePhase = 1;
+            else
+                algoFadePhase = 0;
+        }
+    }
 
     outL = 0.0f;
     outR = 0.0f;
 
-    switch (p.algo) {
+    switch (activeAlgo) {
         case 0:  processBowedWaveguide(p, outL, outR); break;
         case 1:  processSawPulseSwarm(p, outL, outR); break;
         case 2:  processSubHarmOrgan(p, outL, outR); break;
@@ -249,6 +339,12 @@ void SoundEngine::processSample(const EngineParams& p, float& outL, float& outR)
 
     outL = dcL.process(sanitize(outL));
     outR = dcR.process(sanitize(outR));
+
+    if (algoFadePhase != 0) {
+        const float g = algoFadeGain * algoFadeGain * (3.0f - 2.0f * algoFadeGain);
+        outL *= g;
+        outR *= g;
+    }
 }
 
 void SoundEngine::processBlock(const EngineParams& p, const float* extInL, const float* extInR,

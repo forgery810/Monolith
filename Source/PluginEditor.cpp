@@ -57,6 +57,56 @@ MonolithAudioProcessorEditor::MonolithAudioProcessorEditor(MonolithAudioProcesso
     auto& apvts = proc.getApvts();
 
     // Header
+    presetPrevBtn.onClick = [this]() { stepPreset(-1); };
+    presetNextBtn.onClick = [this]() { stepPreset(1); };
+    presetSaveBtn.onClick = [this]() { openSavePresetChooser(); };
+    presetInitBtn.onClick = [this]() {
+        proc.loadFactoryPreset(1);
+        refreshPresetList();
+        cachedFxOrder = proc.getFxOrder();
+        layoutLowerDeck();
+        sceneBar.tick();
+        modDrawer.rebuildRows();
+        repaint();
+    };
+    undoBtn.onClick = [this]() {
+        if (proc.getUndoManager().canUndo())
+            proc.getUndoManager().undo();
+    };
+    redoBtn.onClick = [this]() {
+        if (proc.getUndoManager().canRedo())
+            proc.getUndoManager().redo();
+    };
+    panicBtn.setName("DANGER_TOGGLE");
+    panicBtn.onClick = [this]() { proc.triggerPanic(); };
+
+    presetBox.onChange = [this]() {
+        const int idx = presetBox.getSelectedId() - 1;
+        if (idx < 0 || idx >= static_cast<int>(cachedPresets.size()))
+            return;
+        const auto& entry = cachedPresets[static_cast<size_t>(idx)];
+        if (entry.isFactory)
+            proc.loadFactoryPreset(entry.factoryId);
+        else
+            proc.loadUserPreset(entry.file);
+        lastSyncedPresetName = proc.getCurrentPresetName();
+        cachedFxOrder = proc.getFxOrder();
+        layoutLowerDeck();
+        sceneBar.tick();
+        modDrawer.rebuildRows();
+        repaint();
+    };
+
+    addAndMakeVisible(presetPrevBtn);
+    addAndMakeVisible(presetBox);
+    addAndMakeVisible(presetNextBtn);
+    addAndMakeVisible(presetSaveBtn);
+    addAndMakeVisible(presetInitBtn);
+    addAndMakeVisible(undoBtn);
+    addAndMakeVisible(redoBtn);
+    addAndMakeVisible(panicBtn);
+    refreshPresetList();
+
     voiceModeBox.addItemList(getVoiceModeChoices(), 1);
     addAndMakeVisible(voiceModeBox);
     voiceModeAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::voiceMode, voiceModeBox);
@@ -184,6 +234,7 @@ MonolithAudioProcessorEditor::MonolithAudioProcessorEditor(MonolithAudioProcesso
     updateSectionVisualStates();
     cachedFxOrder = proc.getFxOrder();
 
+    setWantsKeyboardFocus(true);
     setResizable(true, true);
     setResizeLimits(1140, 720, 1920, 1200);
     setSize(1360, 840);
@@ -228,6 +279,83 @@ void MonolithAudioProcessorEditor::openKbmChooser() {
                 }
             }
         });
+}
+
+void MonolithAudioProcessorEditor::refreshPresetList() {
+    cachedPresets = proc.getPresetList();
+    presetBox.clear(juce::dontSendNotification);
+
+    const juce::String curName = proc.getCurrentPresetName();
+    int selectedId = 0;
+    for (int i = 0; i < static_cast<int>(cachedPresets.size()); ++i) {
+        const auto& entry = cachedPresets[static_cast<size_t>(i)];
+        const juce::String label = entry.isFactory ? entry.name : ("[U] " + entry.name);
+        presetBox.addItem(label, i + 1);
+        if (entry.name == curName)
+            selectedId = i + 1;
+    }
+    if (selectedId > 0)
+        presetBox.setSelectedId(selectedId, juce::dontSendNotification);
+    else
+        presetBox.setText(curName, juce::dontSendNotification);
+
+    lastSyncedPresetName = curName;
+}
+
+void MonolithAudioProcessorEditor::stepPreset(int delta) {
+    refreshPresetList();
+    if (cachedPresets.empty())
+        return;
+
+    const int count = static_cast<int>(cachedPresets.size());
+    int curIdx = presetBox.getSelectedId() - 1;
+    if (curIdx < 0)
+        curIdx = 0;
+    else
+        curIdx = (curIdx + delta + count) % count;
+
+    presetBox.setSelectedId(curIdx + 1, juce::sendNotificationSync);
+}
+
+void MonolithAudioProcessorEditor::openSavePresetChooser() {
+    const auto dir = proc.getUserPresetDirectory();
+    const auto initialFile = dir.getChildFile(proc.getCurrentPresetName() + ".monolith");
+    activeFileChooser = std::make_unique<juce::FileChooser>(
+        "Save Monolith Preset (.monolith)", initialFile, "*.monolith");
+    activeFileChooser->launchAsync(
+        juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+            | juce::FileBrowserComponent::warnAboutOverwriting,
+        [this](const juce::FileChooser& chooser) {
+            const auto file = chooser.getResult();
+            if (file != juce::File{}) {
+                if (proc.saveUserPreset(file))
+                    refreshPresetList();
+            }
+        });
+}
+
+bool MonolithAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
+    const auto mods = key.getModifiers();
+    if (mods.isCommandDown()) {
+        const int ch = key.getKeyCode();
+        if (ch == 'Z' || ch == 'z') {
+            if (mods.isShiftDown()) {
+                if (proc.getUndoManager().canRedo()) {
+                    proc.getUndoManager().redo();
+                    return true;
+                }
+            } else if (proc.getUndoManager().canUndo()) {
+                proc.getUndoManager().undo();
+                return true;
+            }
+        } else if (ch == 'Y' || ch == 'y') {
+            if (proc.getUndoManager().canRedo()) {
+                proc.getUndoManager().redo();
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void MonolithAudioProcessorEditor::updateSectionVisualStates() {
@@ -304,6 +432,12 @@ void MonolithAudioProcessorEditor::timerCallback() {
         scaleInfoLabel.setText(curScale, juce::dontSendNotification);
     }
 
+    if (proc.getCurrentPresetName() != lastSyncedPresetName)
+        refreshPresetList();
+
+    undoBtn.setEnabled(proc.getUndoManager().canUndo());
+    redoBtn.setEnabled(proc.getUndoManager().canRedo());
+
     repaint(headerBounds);
 }
 
@@ -318,19 +452,20 @@ void MonolithAudioProcessorEditor::paint(juce::Graphics& g) {
         g.setColour(ui::Palette::panelBorder);
         g.drawRect(hb, 1.0f);
 
-        auto logoBox = hb.reduced(10.0f, 9.0f).removeFromLeft(28.0f);
+        auto logoBox = hb.reduced(10.0f, 9.0f).removeFromLeft(26.0f);
         ui::BrutalistLookAndFeel::drawTechGlyph(g, logoBox, ui::TechGlyph::MonolithLogo, ui::Palette::textPrimary);
 
-        g.setFont(ui::BrutalistLookAndFeel::uiFont(15.5f, true));
+        const float titleW = static_cast<float>(headerTitleWidth) - 42.0f;
+        g.setFont(ui::BrutalistLookAndFeel::uiFont(14.5f, true));
         g.setColour(ui::Palette::textPrimary);
-        g.drawText("MONOLITH // LAB-09", hb.withTrimmedLeft(44.0f).removeFromTop(28.0f),
-                   juce::Justification::bottomLeft, false);
+        g.drawText("MONOLITH // LAB-09", hb.withTrimmedLeft(42.0f).withWidth(titleW).removeFromTop(27.0f),
+                   juce::Justification::bottomLeft, true);
 
-        g.setFont(ui::BrutalistLookAndFeel::uiFont(9.5f, true));
+        g.setFont(ui::BrutalistLookAndFeel::uiFont(8.8f, true));
         g.setColour(ui::Palette::textMuted);
-        g.drawText("SPECTRAL DRONE & DUAL-ENGINE WORKSTATION",
-                   hb.withTrimmedLeft(44.0f).withTrimmedTop(28.0f),
-                   juce::Justification::topLeft, false);
+        g.drawText("SPECTRAL DRONE WORKSTATION",
+                   hb.withTrimmedLeft(42.0f).withWidth(titleW).withTrimmedTop(27.0f),
+                   juce::Justification::topLeft, true);
 
         // 6-Voice Telemetry LEDs (hollow outlined idle, accent active)
         const uint32_t mask = proc.getActiveVoiceMask();
@@ -458,29 +593,62 @@ void MonolithAudioProcessorEditor::resized() {
     headerBounds = area.removeFromTop(52);
     {
         auto hb = headerBounds.reduced(6, 5);
-        hb.removeFromLeft(272); // logo & title space
+        const int spare = std::max(0, hb.getWidth() - 1112);
+        headerTitleWidth = 194 + std::min(22, spare / 7);
+        hb.removeFromLeft(headerTitleWidth); // logo & title space
+        hb.removeFromLeft(4);
 
-        voiceModeBox.setBounds(hb.removeFromLeft(122).withSizeKeepingCentre(122, 25));
+        // 2-row Preset Browser + Undo/Redo cluster
+        const int presetW = 196 + std::min(44, spare / 4);
+        auto presetCol = hb.removeFromLeft(presetW);
+        auto presetTop = presetCol.removeFromTop(22);
+        presetPrevBtn.setBounds(presetTop.removeFromLeft(20));
+        presetTop.removeFromLeft(2);
+        presetNextBtn.setBounds(presetTop.removeFromRight(20));
+        presetTop.removeFromRight(2);
+        presetBox.setBounds(presetTop);
+        presetCol.removeFromTop(2);
+        const int btnW = (presetCol.getWidth() - 6) / 4;
+        presetSaveBtn.setBounds(presetCol.removeFromLeft(btnW));
+        presetCol.removeFromLeft(2);
+        presetInitBtn.setBounds(presetCol.removeFromLeft(btnW));
+        presetCol.removeFromLeft(2);
+        undoBtn.setBounds(presetCol.removeFromLeft(btnW));
+        presetCol.removeFromLeft(2);
+        redoBtn.setBounds(presetCol);
         hb.removeFromLeft(6);
-        droneLatchBtn.setBounds(hb.removeFromLeft(110).withSizeKeepingCentre(110, 25));
-        hb.removeFromLeft(8);
 
-        auto tuningCol = hb.removeFromLeft(234);
+        const int vmW = 98 + std::min(14, spare / 10);
+        voiceModeBox.setBounds(hb.removeFromLeft(vmW).withSizeKeepingCentre(vmW, 25));
+        hb.removeFromLeft(4);
+        const int dlW = 88 + std::min(12, spare / 12);
+        droneLatchBtn.setBounds(hb.removeFromLeft(dlW).withSizeKeepingCentre(dlW, 25));
+        hb.removeFromLeft(6);
+
+        const int tunW = 178 + std::min(34, spare / 5);
+        auto tuningCol = hb.removeFromLeft(tunW);
         auto tuningTop = tuningCol.removeFromTop(24);
-        tuningBox.setBounds(tuningTop.removeFromLeft(144));
-        tuningTop.removeFromLeft(4);
-        loadSclBtn.setBounds(tuningTop.removeFromLeft(41));
-        tuningTop.removeFromLeft(4);
-        loadKbmBtn.setBounds(tuningTop);
+        const int sclW = 32 + std::min(8, spare / 24);
+        loadKbmBtn.setBounds(tuningTop.removeFromRight(sclW));
+        tuningTop.removeFromRight(3);
+        loadSclBtn.setBounds(tuningTop.removeFromRight(sclW));
+        tuningTop.removeFromRight(3);
+        tuningBox.setBounds(tuningTop);
         scaleInfoLabel.setBounds(tuningCol);
 
-        hb.removeFromLeft(8);
-        meterBarBounds = hb.removeFromRight(106);
-        hb.removeFromRight(8);
-        voiceLedStrip = hb.removeFromRight(112);
-        hb.removeFromRight(8);
+        hb.removeFromLeft(6);
+        const int mtrW = 74 + std::min(22, spare / 8);
+        meterBarBounds = hb.removeFromRight(mtrW);
+        hb.removeFromRight(5);
+        const int ledW = 78 + std::min(20, spare / 8);
+        voiceLedStrip = hb.removeFromRight(ledW);
+        hb.removeFromRight(5);
+        const int pncW = 48 + std::min(8, spare / 16);
+        panicBtn.setBounds(hb.removeFromRight(pncW).withSizeKeepingCentre(pncW, 25));
+        hb.removeFromRight(5);
 
-        auto themeCol = hb.removeFromRight(146);
+        const int thmW = 116 + std::min(24, spare / 7);
+        auto themeCol = hb.removeFromRight(thmW);
         themeLabel.setBounds(themeCol.removeFromTop(14));
         themeBox.setBounds(themeCol.withHeight(24));
     }

@@ -194,6 +194,26 @@ int main() {
         const bool monoOk = checkFiniteAndNonZero(bufL.data(), bufR.data(), kN, peak, rms);
         report("Monolith Drone Unison Latch", monoOk && synth.getActiveVoiceMask() == 0x3Fu,
                "peak=" + std::to_string(peak));
+
+        // Free-run external input FX (algo 13..16) with Drone Latch OFF and zero MIDI notes
+        synth.reset();
+        SynthControlState extSt;
+        extSt.voiceMode = 0;
+        extSt.droneLatch = false;
+        extSt.voiceParams.aEnabled = true;
+        extSt.voiceParams.aAlgo = 12; // 13 In: +36dB Tube
+        extSt.voiceParams.bEnabled = false;
+        std::vector<float> extInL(kN), extInR(kN);
+        for (int i = 0; i < kN; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+            extInL[static_cast<size_t>(i)] = 0.35f * std::sin(kTwoPi * 220.0f * t);
+            extInR[static_cast<size_t>(i)] = 0.35f * std::cos(kTwoPi * 220.0f * t);
+        }
+        synth.renderBlock(extSt, tuning, extInL.data(), extInR.data(), bufL.data(), bufR.data(), kN);
+        float extPeak = 0.0f, extRms = 0.0f;
+        const bool extOk = checkFiniteAndNonZero(bufL.data(), bufR.data(), kN, extPeak, extRms);
+        report("External Input Free-Run (Algo 13, No MIDI/Latch)", extOk,
+               "peak=" + std::to_string(extPeak) + " rms=" + std::to_string(extRms));
     }
 
     // 4. Test SpectralEngine (Smear, Shift, Freeze sustain after silence, WaterfallFifo)

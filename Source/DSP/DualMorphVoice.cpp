@@ -38,6 +38,12 @@ void DualMorphVoice::prepare(double sampleRate, int voiceIndex) {
     layerA.prepare(sr, static_cast<uint32_t>(voiceIndex * 2 + 1));
     layerB.prepare(sr, static_cast<uint32_t>(voiceIndex * 2 + 2));
 
+    smoothMorphX.setTimeMs(10.0f, sr);
+    smoothMorphY.setTimeMs(10.0f, sr);
+    smoothLevelA.setTimeMs(10.0f, sr);
+    smoothLevelB.setTimeMs(10.0f, sr);
+    morphModeFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.008));
+
     static constexpr std::array<float, 4> kBandFreqs { 180.0f, 620.0f, 1900.0f, 5400.0f };
     for (int i = 0; i < 4; ++i) {
         xconvA[static_cast<size_t>(i)].setFreq(kBandFreqs[static_cast<size_t>(i)], 2.2f, static_cast<float>(sr));
@@ -64,6 +70,11 @@ void DualMorphVoice::reset() {
     driftPhaseB = rng.nextFloat();
     driftValA = 0.0f;
     driftValB = 0.0f;
+    smoothersSeeded = false;
+    activeMorphMode = -1;
+    pendingMorphMode = -1;
+    morphModeFadePhase = 0;
+    morphModeFadeGain = 1.0f;
 }
 
 void DualMorphVoice::noteOn(int note, float velocity, int channel, float unisonDetuneCents, float panPos) {
@@ -82,6 +93,11 @@ void DualMorphVoice::noteOn(int note, float velocity, int channel, float unisonD
     const uint32_t trigSeed = static_cast<uint32_t>(note * 131 + voiceIdx * 37 + channel * 17);
     layerA.triggerNote(trigSeed);
     layerB.triggerNote(trigSeed + 503u);
+    smoothersSeeded = false;
+    activeMorphMode = -1;
+    pendingMorphMode = -1;
+    morphModeFadePhase = 0;
+    morphModeFadeGain = 1.0f;
 }
 
 void DualMorphVoice::noteOff() {
@@ -114,10 +130,26 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
     const float relCoeff = std::exp(-6.9f * invSr / std::max(0.015f, vp.ampReleaseSec));
     const float xconvEnvDecay = std::exp(-invSr / 0.014f);
 
-    const float mx = clamp01(vp.morphX);
-    const float my = clamp01(vp.morphY);
-    const float gainA = fastCos01(mx * 0.25f) * vp.aLevel;
-    const float gainB = fastSin01(mx * 0.25f) * vp.bLevel;
+    const float targetMx = clamp01(vp.morphX);
+    const float targetMy = clamp01(vp.morphY);
+    if (!smoothersSeeded) {
+        smoothMorphX.reset(targetMx);
+        smoothMorphY.reset(targetMy);
+        smoothLevelA.reset(vp.aLevel);
+        smoothLevelB.reset(vp.bLevel);
+        smoothersSeeded = true;
+    }
+
+    if (activeMorphMode < 0) {
+        activeMorphMode = vp.morphMode;
+        pendingMorphMode = vp.morphMode;
+        morphModeFadePhase = 0;
+        morphModeFadeGain = 1.0f;
+    } else if (vp.morphMode != activeMorphMode && vp.morphMode != pendingMorphMode) {
+        pendingMorphMode = vp.morphMode;
+        if (morphModeFadePhase != 1)
+            morphModeFadePhase = 1;
+    }
 
     const float p = lerpf(0.5f, voicePan, clamp01(stereoSpread));
     const float panL = fastCos01(p * 0.25f) * 1.4142135f * voiceScale;
@@ -127,7 +159,6 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
     const bool runA = vp.aEnabled;
     const bool runB = vp.bEnabled;
     const bool bothEnabled = runA && runB;
-    const bool needXConv = bothEnabled && ((vp.morphMode == 3) || (vp.morphMode == 0 && my > 0.45f));
 
     constexpr int kChunk = 64;
     for (int offset = 0; offset < numSamples; offset += kChunk) {
@@ -198,6 +229,26 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
             const float inL = extInL ? extInL[idx] : 0.0f;
             const float inR = extInR ? extInR[idx] : 0.0f;
 
+            const float mx = smoothMorphX.process(targetMx);
+            const float my = smoothMorphY.process(targetMy);
+            const float curLevelA = smoothLevelA.process(vp.aLevel);
+            const float curLevelB = smoothLevelB.process(vp.bLevel);
+
+            if (morphModeFadePhase == 1) {
+                morphModeFadeGain -= morphModeFadeStep;
+                if (morphModeFadeGain <= 0.0f) {
+                    morphModeFadeGain = 0.0f;
+                    activeMorphMode = pendingMorphMode;
+                    morphModeFadePhase = 2;
+                }
+            } else if (morphModeFadePhase == 2) {
+                morphModeFadeGain += morphModeFadeStep;
+                if (morphModeFadeGain >= 1.0f) {
+                    morphModeFadeGain = 1.0f;
+                    morphModeFadePhase = (pendingMorphMode != activeMorphMode) ? 1 : 0;
+                }
+            }
+
             float morphedL = 0.0f, morphedR = 0.0f;
 
             if (bothEnabled) {
@@ -208,10 +259,13 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
                 layerA.processSample(epA, aL, aR);
                 layerB.processSample(epB, bL, bR);
 
-                const float scaledAL = aL * vp.aLevel;
-                const float scaledAR = aR * vp.aLevel;
-                const float scaledBL = bL * vp.bLevel;
-                const float scaledBR = bR * vp.bLevel;
+                const float gainA = fastCos01(mx * 0.25f) * curLevelA;
+                const float gainB = fastSin01(mx * 0.25f) * curLevelB;
+
+                const float scaledAL = aL * curLevelA;
+                const float scaledAR = aR * curLevelA;
+                const float scaledBL = bL * curLevelB;
+                const float scaledBR = bR * curLevelB;
 
                 const float blendL = aL * gainA + bL * gainB;
                 const float blendR = aR * gainA + bR * gainB;
@@ -219,6 +273,7 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
                 const float ringL = fastTanh((scaledAL * scaledBL) * 2.4f);
                 const float ringR = fastTanh((scaledAR * scaledBR) * 2.4f);
 
+                const bool needXConv = (activeMorphMode == 3) || (activeMorphMode == 0 && my > 0.45f);
                 float xconvL = 0.0f, xconvR = 0.0f;
                 if (needXConv) {
                     for (int b = 0; b < 4; ++b) {
@@ -249,7 +304,7 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
                     xconvR = fastTanh(xconvR * 1.4f);
                 }
 
-                switch (vp.morphMode) {
+                switch (activeMorphMode) {
                     case 0: {
                         if (my <= 0.5f) {
                             const float rAmt = my * 2.0f;
@@ -283,18 +338,24 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
                         morphedR = blendR;
                         break;
                 }
+
+                if (morphModeFadePhase != 0) {
+                    const float mg = morphModeFadeGain * morphModeFadeGain * (3.0f - 2.0f * morphModeFadeGain);
+                    morphedL *= mg;
+                    morphedR *= mg;
+                }
             } else if (runA) {
                 epA.extInL = inL; epA.extInR = inR;
                 float aL = 0.0f, aR = 0.0f;
                 layerA.processSample(epA, aL, aR);
-                morphedL = aL * vp.aLevel;
-                morphedR = aR * vp.aLevel;
+                morphedL = aL * curLevelA;
+                morphedR = aR * curLevelA;
             } else {
                 epB.extInL = inL; epB.extInR = inR;
                 float bL = 0.0f, bR = 0.0f;
                 layerB.processSample(epB, bL, bR);
-                morphedL = bL * vp.bLevel;
-                morphedR = bR * vp.bLevel;
+                morphedL = bL * curLevelB;
+                morphedR = bR * curLevelB;
             }
 
             const float envAmp = envLevel * velModGain;

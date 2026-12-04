@@ -55,6 +55,7 @@ private:
     double sr = 48000.0;
     std::array<DualMorphVoice, kNumVoices> voices {};
     std::array<bool, kNumVoices> sustainedByPedal {};
+    DualMorphVoice extFxVoice;
 
     bool sustainDown = false;
     int  prevVoiceMode = -1;

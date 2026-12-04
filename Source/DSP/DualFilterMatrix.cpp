@@ -8,6 +8,7 @@ namespace monolith::dsp {
 void DualFilterMatrix::StereoFilterUnit::prepare(double sampleRate) {
     sr = std::max(8000.0, sampleRate);
     invSr = 1.0f / static_cast<float>(sr);
+    typeFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.008));
     combL.assign(kMaxCombSamples, 0.0f);
     combR.assign(kMaxCombSamples, 0.0f);
     reset();
@@ -20,15 +21,52 @@ void DualFilterMatrix::StereoFilterUnit::reset() {
     std::fill(combL.begin(), combL.end(), 0.0f);
     std::fill(combR.begin(), combR.end(), 0.0f);
     combIdx = 0;
+    activeType = -1;
+    pendingType = -1;
+    typeFadePhase = 0;
+    typeFadeGain = 1.0f;
 }
 
 void DualFilterMatrix::StereoFilterUnit::processSample(int type, float cutoffHz, float res,
                                                        float preDrive, float invSqrtPreDrive,
                                                        float inL, float inR, float& outL, float& outR) noexcept {
+    if (activeType < 0) {
+        activeType = type;
+        pendingType = type;
+        typeFadePhase = 0;
+        typeFadeGain = 1.0f;
+    } else if (type != activeType && type != pendingType) {
+        pendingType = type;
+        if (typeFadePhase != 1)
+            typeFadePhase = 1;
+    }
+
+    if (typeFadePhase == 1) {
+        typeFadeGain -= typeFadeStep;
+        if (typeFadeGain <= 0.0f) {
+            typeFadeGain = 0.0f;
+            if (activeType == 4 || pendingType == 4) {
+                std::fill(combL.begin(), combL.end(), 0.0f);
+                std::fill(combR.begin(), combR.end(), 0.0f);
+                combIdx = 0;
+            }
+            ic1L = ic2L = ic1R = ic2R = 0.0f;
+            activeType = pendingType;
+            typeFadePhase = 2;
+        }
+    } else if (typeFadePhase == 2) {
+        typeFadeGain += typeFadeStep;
+        if (typeFadeGain >= 1.0f) {
+            typeFadeGain = 1.0f;
+            typeFadePhase = (pendingType != activeType) ? 1 : 0;
+        }
+    }
+
+    const int curType = activeType;
     const float fc = clampf(cutoffHz, 20.0f, static_cast<float>(sr) * 0.44f);
     const float r  = clampf(res, 0.0f, 0.98f);
 
-    if (type == 4) {
+    if (curType == 4) {
         const float delaySamps = clampf(static_cast<float>(sr) / fc, 3.0f, static_cast<float>(kMaxCombSamples - 6));
         auto readComb = [&](const std::vector<float>& buf) noexcept -> float {
             const float readPos = static_cast<float>(combIdx) - delaySamps;
@@ -58,6 +96,11 @@ void DualFilterMatrix::StereoFilterUnit::processSample(int type, float cutoffHz,
 
         outL = 0.5f * (inL + nextL);
         outR = 0.5f * (inR + nextR);
+        if (typeFadePhase != 0) {
+            const float fg = typeFadeGain * typeFadeGain * (3.0f - 2.0f * typeFadeGain);
+            outL *= fg;
+            outR *= fg;
+        }
         return;
     }
 
@@ -80,7 +123,7 @@ void DualFilterMatrix::StereoFilterUnit::processSample(int type, float cutoffHz,
         ic1 = sanitize(fastTanh((2.0f * v1 - ic1) * 0.65f) * (1.0f / 0.65f));
         ic2 = sanitize(2.0f * v2 - ic2);
 
-        switch (type) {
+        switch (curType) {
             case 0:  return v2;
             case 1:  return v1 * (1.0f + 0.6f * r);
             case 2:  return driven - k * v1 - v2;
@@ -91,10 +134,17 @@ void DualFilterMatrix::StereoFilterUnit::processSample(int type, float cutoffHz,
 
     outL = runChannel(inL, ic1L, ic2L);
     outR = runChannel(inR, ic1R, ic2R);
+
+    if (typeFadePhase != 0) {
+        const float fg = typeFadeGain * typeFadeGain * (3.0f - 2.0f * typeFadeGain);
+        outL *= fg;
+        outR *= fg;
+    }
 }
 
 void DualFilterMatrix::prepare(double sampleRate) {
     sr = std::max(8000.0, sampleRate);
+    topoFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.008));
     filter1.prepare(sr);
     filter2.prepare(sr);
 
@@ -109,18 +159,53 @@ void DualFilterMatrix::prepare(double sampleRate) {
     smoothRes1.reset(0.28f);
     smoothRes2.reset(0.35f);
     smoothDrive.reset(0.22f);
+
+    activeTopology = -1;
+    pendingTopology = -1;
+    topoFadePhase = 0;
+    topoFadeGain = 1.0f;
 }
 
 void DualFilterMatrix::reset() {
     filter1.reset();
     filter2.reset();
+    activeTopology = -1;
+    pendingTopology = -1;
+    topoFadePhase = 0;
+    topoFadeGain = 1.0f;
 }
 
 void DualFilterMatrix::processBlock(float* left, float* right, int numSamples, const FilterMatrixParams& p) noexcept {
+    if (activeTopology < 0) {
+        activeTopology = p.topology;
+        pendingTopology = p.topology;
+        topoFadePhase = 0;
+        topoFadeGain = 1.0f;
+    } else if (p.topology != activeTopology && p.topology != pendingTopology) {
+        pendingTopology = p.topology;
+        if (topoFadePhase != 1)
+            topoFadePhase = 1;
+    }
+
     float preDrive1 = 1.0f, invSqrt1 = 1.0f;
     float preDrive2 = 1.0f, invSqrt2 = 1.0f;
 
     for (int i = 0; i < numSamples; ++i) {
+        if (topoFadePhase == 1) {
+            topoFadeGain -= topoFadeStep;
+            if (topoFadeGain <= 0.0f) {
+                topoFadeGain = 0.0f;
+                activeTopology = pendingTopology;
+                topoFadePhase = 2;
+            }
+        } else if (topoFadePhase == 2) {
+            topoFadeGain += topoFadeStep;
+            if (topoFadeGain >= 1.0f) {
+                topoFadeGain = 1.0f;
+                topoFadePhase = (pendingTopology != activeTopology) ? 1 : 0;
+            }
+        }
+
         const float c1  = smoothCut1.process(p.flt1Cutoff);
         const float c2  = smoothCut2.process(p.flt2Cutoff);
         const float r1  = smoothRes1.process(p.flt1Res);
@@ -140,7 +225,7 @@ void DualFilterMatrix::processBlock(float* left, float* right, int numSamples, c
         float outL = inL;
         float outR = inR;
 
-        switch (p.topology) {
+        switch (activeTopology) {
             case 0: {
                 float midL = 0.0f, midR = 0.0f;
                 filter1.processSample(p.flt1Type, c1, r1, preDrive1, invSqrt1, inL, inR, midL, midR);
@@ -162,6 +247,12 @@ void DualFilterMatrix::processBlock(float* left, float* right, int numSamples, c
                 break;
             }
             default: break;
+        }
+
+        if (topoFadePhase != 0) {
+            const float tg = topoFadeGain * topoFadeGain * (3.0f - 2.0f * topoFadeGain);
+            outL *= tg;
+            outR *= tg;
         }
 
         left[i]  = sanitize(outL);

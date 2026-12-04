@@ -41,6 +41,12 @@ private:
         std::vector<float> combR;
         int combIdx = 0;
 
+        int   activeType    = -1;
+        int   pendingType   = -1;
+        int   typeFadePhase = 0;
+        float typeFadeGain  = 1.0f;
+        float typeFadeStep  = 1.0f / 384.0f;
+
         void prepare(double sampleRate);
         void reset();
         void processSample(int type, float cutoffHz, float res, float preDrive, float invSqrtPreDrive,
@@ -51,6 +57,12 @@ private:
     StereoFilterUnit filter1;
     StereoFilterUnit filter2;
     OnePoleSmooth smoothCut1, smoothCut2, smoothRes1, smoothRes2, smoothDrive;
+
+    int   activeTopology    = -1;
+    int   pendingTopology   = -1;
+    int   topoFadePhase     = 0;
+    float topoFadeGain      = 1.0f;
+    float topoFadeStep      = 1.0f / 384.0f;
 };
 
 } // namespace monolith::dsp

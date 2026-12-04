@@ -62,6 +62,7 @@ private:
 };
 
 class MonolithAudioProcessor : public juce::AudioProcessor,
+                               public juce::VST3ClientExtensions,
                                private juce::AsyncUpdater {
 public:
     MonolithAudioProcessor();
@@ -72,6 +73,14 @@ public:
 
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    // Synth reports input bus 0 as Vst::kAux; FX reports input bus 0 as Vst::kMain
+#if JucePlugin_IsSynth
+    bool getPluginHasMainInput() const override { return false; }
+#else
+    bool getPluginHasMainInput() const override { return true; }
+#endif
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return this; }
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -94,6 +103,23 @@ public:
 
     juce::AudioProcessorValueTreeState& getApvts() noexcept { return apvts; }
     const juce::AudioProcessorValueTreeState& getApvts() const noexcept { return apvts; }
+    juce::UndoManager& getUndoManager() noexcept { return undoManager; }
+
+    struct PresetEntry {
+        juce::String name;
+        bool isFactory = false;
+        int factoryId = -1;
+        juce::File file;
+    };
+
+    juce::File getUserPresetDirectory() const;
+    std::vector<PresetEntry> getPresetList() const;
+    juce::String getCurrentPresetName() const { return currentPresetName; }
+    void loadFactoryPreset(int factoryId);
+    bool saveUserPreset(const juce::File& file);
+    bool loadUserPreset(const juce::File& file);
+
+    void triggerPanic();
 
     dsp::MicrotonalTuning& getTuning() noexcept { return tuning; }
     dsp::ModulatorBank& getModBank() noexcept { return modBank; }
@@ -160,12 +186,15 @@ private:
     void handleAsyncUpdate() override;
     void handleMidiEvent(const juce::MidiMessage& msg);
     void cacheParameterHandles();
+    std::unique_ptr<juce::XmlElement> createStateXml();
+    void applyStateXml(const juce::XmlElement& root);
 
     float getNorm(const ParamHandle& h) const noexcept;
     float getNatural(const ParamHandle& h) const noexcept;
     float getModulated(const ParamHandle& h, ModTarget tgt) const noexcept;
     int   getIntChoice(const ParamHandle& h) const noexcept;
 
+    juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;
 
     // Subsystems
@@ -199,6 +228,8 @@ private:
     int   lastTuningChoice = -1;
     int   currentProgramIdx = 0;
     std::atomic<int> uiThemeIndex { 0 };
+    std::atomic<bool> panicRequested { false };
+    juce::String currentPresetName { "Lab-09 Default" };
 
     std::atomic<uint32_t> fxOrderPacked { packFxOrder(kDefaultFxOrder) };
     uint32_t activeAudioFxOrder  = packFxOrder(kDefaultFxOrder);

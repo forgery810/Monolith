@@ -460,7 +460,9 @@ void BrutalistLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button&
                                                 bool shouldDrawButtonAsHighlighted,
                                                 bool shouldDrawButtonAsDown) {
     auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
+    const bool enabled = button.isEnabled();
     const bool toggled = button.getToggleState();
+    const bool isDanger = button.getName() == "DANGER_TOGGLE";
 
     if (toggled) {
         g.setColour(Palette::activeFill);
@@ -469,14 +471,18 @@ void BrutalistLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button&
         g.drawRect(bounds, 1.0f);
     } else {
         juce::Colour bg = Palette::bayDark;
-        if (shouldDrawButtonAsDown)
+        if (enabled && shouldDrawButtonAsDown)
             bg = Palette::steelRaised;
-        else if (shouldDrawButtonAsHighlighted)
+        else if (enabled && shouldDrawButtonAsHighlighted)
             bg = Palette::steel;
 
         g.setColour(bg);
         g.fillRect(bounds);
-        g.setColour(shouldDrawButtonAsHighlighted ? Palette::accent : Palette::panelBorder);
+        const juce::Colour baseBorder = isDanger ? Palette::oxideRed : Palette::panelBorder;
+        const juce::Colour borderCol = !enabled
+            ? Palette::panelBorderDim
+            : (shouldDrawButtonAsHighlighted ? (isDanger ? Palette::oxideRed.brighter(0.25f) : Palette::accent) : baseBorder);
+        g.setColour(borderCol);
         g.drawRect(bounds, 1.0f);
     }
 }
@@ -484,9 +490,15 @@ void BrutalistLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button&
 void BrutalistLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& button,
                                           bool /*shouldDrawButtonAsHighlighted*/,
                                           bool /*shouldDrawButtonAsDown*/) {
+    const bool enabled = button.isEnabled();
     const bool toggled = button.getToggleState();
-    g.setFont(uiFont(11.0f, true));
-    g.setColour(toggled ? Palette::activeText : Palette::textPrimary);
+    const bool isDanger = button.getName() == "DANGER_TOGGLE";
+    g.setFont(uiFont(10.5f, true));
+    juce::Colour textCol = toggled ? Palette::activeText
+                                   : (isDanger ? Palette::oxideRed : Palette::textPrimary);
+    if (!enabled)
+        textCol = Palette::textMuted.withAlpha(0.42f);
+    g.setColour(textCol);
     g.drawText(button.getButtonText(), button.getLocalBounds(), juce::Justification::centred, true);
 }
 

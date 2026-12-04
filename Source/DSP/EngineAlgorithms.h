@@ -69,9 +69,19 @@ private:
     void processVocoder(const EngineParams& p, float& outL, float& outR) noexcept;
     void processFeedbackTank(const EngineParams& p, float& outL, float& outR) noexcept;
 
+    void resetAlgorithmState(int oldAlgo, int newAlgo) noexcept;
+    void prepareBlockForAlgo(const EngineParams& p, int algo) noexcept;
+
     double sr = 48000.0;
     float invSr = 1.0f / 48000.0f;
     FastRng rng;
+
+    // Click-free algorithm switching state
+    int   activeAlgo    = -1;
+    int   pendingAlgo   = -1;
+    int   algoFadePhase = 0;     // 0 = steady, 1 = fading out, 2 = fading in
+    float algoFadeGain  = 1.0f;
+    float algoFadeStep  = 1.0f / 576.0f;
 
     // Multi-oscillator phases
     std::array<float, 8> phasesL {};

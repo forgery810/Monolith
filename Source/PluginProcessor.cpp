@@ -9,14 +9,19 @@ namespace monolith {
 
 MonolithAudioProcessor::MonolithAudioProcessor()
     : AudioProcessor(BusesProperties()
+#if JucePlugin_IsSynth
+                         .withInput("External In", juce::AudioChannelSet::stereo(), true)
+#else
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
+#endif
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts(*this, nullptr, "MONOLITH_STATE", createParameterLayout())
+      apvts(*this, &undoManager, "MONOLITH_STATE", createParameterLayout())
 {
     sceneManager.initFromApvts(apvts);
     cacheParameterHandles();
     sceneManager.recallScene(0, apvts);
     tuning.setPreset(0);
+    undoManager.clearUndoHistory();
 }
 
 MonolithAudioProcessor::~MonolithAudioProcessor() {
@@ -286,12 +291,26 @@ void MonolithAudioProcessor::handleMidiEvent(const juce::MidiMessage& msg) {
 void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
 
-    auto mainIn  = getBusBuffer(buffer, true, 0);
+    const bool hasInBus = (getBus(true, 0) != nullptr && getBus(true, 0)->isEnabled());
+    auto mainIn  = hasInBus ? getBusBuffer(buffer, true, 0) : juce::AudioBuffer<float>();
     auto mainOut = getBusBuffer(buffer, false, 0);
 
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0 || mainOut.getNumChannels() < 2)
         return;
+
+    if (panicRequested.exchange(false, std::memory_order_acq_rel)) {
+        polySynth.reset();
+        spectralEngine.reset();
+        tapeDegradation.reset();
+        dualFilter.reset();
+        abyssalReverb.reset();
+        mainOut.clear();
+        peakOutL.store(0.0f, std::memory_order_relaxed);
+        peakOutR.store(0.0f, std::memory_order_relaxed);
+        peakIn.store(0.0f, std::memory_order_relaxed);
+        return;
+    }
 
     // Sync microtonal preset changes if selected via DAW/UI
     const int tuningChoice = getIntChoice(cp.tuningPreset);
@@ -560,6 +579,7 @@ void MonolithAudioProcessor::handleAsyncUpdate() {
 }
 
 void MonolithAudioProcessor::recallSceneImmediate(int sceneIndex) {
+    undoManager.beginNewTransaction("Recall Scene");
     currentProgramIdx = std::max(0, std::min(3, sceneIndex));
     applyingSceneFromMsg.store(true, std::memory_order_release);
     sceneManager.recallScene(currentProgramIdx, apvts);
@@ -575,6 +595,170 @@ void MonolithAudioProcessor::captureSceneImmediate(int sceneIndex) {
     sceneManager.captureScene(sceneIndex, apvts);
 }
 
+void MonolithAudioProcessor::triggerPanic() {
+    panicRequested.store(true, std::memory_order_release);
+    if (cp.droneLatch.param && cp.droneLatch.rawPtr && cp.droneLatch.rawPtr->load(std::memory_order_relaxed) > 0.5f)
+        cp.droneLatch.param->setValueNotifyingHost(0.0f);
+    if (cp.specFreeze.param && cp.specFreeze.rawPtr && cp.specFreeze.rawPtr->load(std::memory_order_relaxed) > 0.5f)
+        cp.specFreeze.param->setValueNotifyingHost(0.0f);
+}
+
+juce::File MonolithAudioProcessor::getUserPresetDirectory() const {
+    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                   .getChildFile("Forgery")
+                   .getChildFile("Monolith")
+                   .getChildFile("Presets");
+    if (!dir.exists())
+        dir.createDirectory();
+    return dir;
+}
+
+std::vector<MonolithAudioProcessor::PresetEntry> MonolithAudioProcessor::getPresetList() const {
+    std::vector<PresetEntry> list;
+    list.push_back({ "Lab-09 Default", true, 0, {} });
+    list.push_back({ "Init Clean", true, 1, {} });
+    list.push_back({ "Submerged Hydrophone", true, 2, {} });
+    list.push_back({ "Geiger Fallout", true, 3, {} });
+    list.push_back({ "Glass Cathedral", true, 4, {} });
+    list.push_back({ "Iron Foundry", true, 5, {} });
+
+    auto userFiles = getUserPresetDirectory().findChildFiles(juce::File::findFiles, false, "*.monolith");
+    std::sort(userFiles.begin(), userFiles.end(), [](const juce::File& a, const juce::File& b) {
+        return a.getFileNameWithoutExtension().compareIgnoreCase(b.getFileNameWithoutExtension()) < 0;
+    });
+    for (const auto& f : userFiles) {
+        list.push_back({ f.getFileNameWithoutExtension(), false, -1, f });
+    }
+    return list;
+}
+
+void MonolithAudioProcessor::loadFactoryPreset(int factoryId) {
+    undoManager.beginNewTransaction("Load Preset");
+    applyingSceneFromMsg.store(true, std::memory_order_release);
+
+    auto setParamNat = [&](const char* id, float naturalVal) {
+        if (auto* p = apvts.getParameter(id))
+            p->setValueNotifyingHost(p->convertTo0to1(naturalVal));
+    };
+
+    switch (factoryId) {
+        case 1: { // Init Clean
+            for (auto* p : getParameters()) {
+                if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p))
+                    rp->setValueNotifyingHost(rp->getDefaultValue());
+            }
+            setParamNat(ParamID::aAlgo, 1.0f);
+            setParamNat(ParamID::bEnabled, 0.0f);
+            setParamNat(ParamID::specMix, 0.0f);
+            setParamNat(ParamID::tapeWow, 0.0f);
+            setParamNat(ParamID::tapeWear, 0.0f);
+            setParamNat(ParamID::tapeSat, 0.0f);
+            setParamNat(ParamID::tapeDecimate, 0.0f);
+            setParamNat(ParamID::revMix, 0.15f);
+            modMatrix.clearAll();
+            resetFxOrder();
+            tuning.setPreset(0);
+            lastTuningChoice = 0;
+            sceneManager.initFromApvts(apvts);
+            currentProgramIdx = 0;
+            currentPresetName = "Init Clean";
+            break;
+        }
+        case 2: { // Submerged Hydrophone
+            sceneManager.initFromApvts(apvts);
+            modMatrix.initFactoryDefaults();
+            resetFxOrder();
+            tuning.setPreset(0);
+            lastTuningChoice = 0;
+            currentProgramIdx = 0;
+            sceneManager.recallScene(0, apvts);
+            currentPresetName = "Submerged Hydrophone";
+            break;
+        }
+        case 3: { // Geiger Fallout
+            sceneManager.initFromApvts(apvts);
+            modMatrix.initFactoryDefaults();
+            setFxOrder({ 1, 2, 0, 3 });
+            tuning.setPreset(0);
+            lastTuningChoice = 0;
+            currentProgramIdx = 1;
+            sceneManager.recallScene(1, apvts);
+            currentPresetName = "Geiger Fallout";
+            break;
+        }
+        case 4: { // Glass Cathedral
+            sceneManager.initFromApvts(apvts);
+            modMatrix.initFactoryDefaults();
+            resetFxOrder();
+            tuning.setPreset(0);
+            lastTuningChoice = 0;
+            currentProgramIdx = 2;
+            sceneManager.recallScene(2, apvts);
+            currentPresetName = "Glass Cathedral";
+            break;
+        }
+        case 5: { // Iron Foundry
+            sceneManager.initFromApvts(apvts);
+            modMatrix.initFactoryDefaults();
+            setFxOrder({ 2, 1, 0, 3 });
+            tuning.setPreset(0);
+            lastTuningChoice = 0;
+            currentProgramIdx = 3;
+            sceneManager.recallScene(3, apvts);
+            currentPresetName = "Iron Foundry";
+            break;
+        }
+        case 0:
+        default: { // Lab-09 Default
+            sceneManager.initFromApvts(apvts);
+            modMatrix.initFactoryDefaults();
+            resetFxOrder();
+            tuning.setPreset(0);
+            lastTuningChoice = 0;
+            currentProgramIdx = 0;
+            sceneManager.recallScene(0, apvts);
+            currentPresetName = "Lab-09 Default";
+            break;
+        }
+    }
+
+    for (auto* h : sceneOrderedHandles) {
+        if (h && h->rawPtr)
+            h->lastSeenRaw = h->rawPtr->load(std::memory_order_relaxed);
+    }
+    sceneOverrideActive.store(false, std::memory_order_release);
+    applyingSceneFromMsg.store(false, std::memory_order_release);
+}
+
+bool MonolithAudioProcessor::saveUserPreset(const juce::File& file) {
+    auto target = file.hasFileExtension(".monolith") ? file : file.withFileExtension(".monolith");
+    if (target.getParentDirectory() != juce::File{} && !target.getParentDirectory().exists())
+        target.getParentDirectory().createDirectory();
+
+    currentPresetName = target.getFileNameWithoutExtension();
+    if (auto xml = createStateXml()) {
+        if (xml->writeTo(target))
+            return true;
+    }
+    return false;
+}
+
+bool MonolithAudioProcessor::loadUserPreset(const juce::File& file) {
+    if (!file.existsAsFile())
+        return false;
+
+    auto xml = juce::XmlDocument::parse(file);
+    if (!xml || !xml->hasTagName("MonolithPluginState"))
+        return false;
+
+    undoManager.beginNewTransaction("Load Preset");
+    applyingSceneFromMsg.store(true, std::memory_order_release);
+    applyStateXml(*xml);
+    currentPresetName = file.getFileNameWithoutExtension();
+    applyingSceneFromMsg.store(false, std::memory_order_release);
+    return true;
+}
+
 void MonolithAudioProcessor::setCurrentProgram(int index) {
     recallSceneImmediate(index);
 }
@@ -587,9 +771,10 @@ void MonolithAudioProcessor::changeProgramName(int index, const juce::String& ne
     sceneManager.setSceneName(index, newName);
 }
 
-void MonolithAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
+std::unique_ptr<juce::XmlElement> MonolithAudioProcessor::createStateXml() {
     auto root = std::make_unique<juce::XmlElement>("MonolithPluginState");
     root->setAttribute("theme", uiThemeIndex.load(std::memory_order_relaxed));
+    root->setAttribute("presetName", currentPresetName);
     const auto ord = getFxOrder();
     root->setAttribute("fxOrder",
                        juce::String(ord[0]) + "," + juce::String(ord[1]) + ","
@@ -612,17 +797,17 @@ void MonolithAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
     if (!tuning.getKbmText().empty())
         tuningXml->setAttribute("kbm", juce::String(tuning.getKbmText()));
 
-    copyXmlToBinary(*root, destData);
+    return root;
 }
 
-void MonolithAudioProcessor::setStateInformation(const void* data, int sizeInBytes) {
-    std::unique_ptr<juce::XmlElement> root(getXmlFromBinary(data, sizeInBytes));
-    if (!root || !root->hasTagName("MonolithPluginState"))
-        return;
+void MonolithAudioProcessor::applyStateXml(const juce::XmlElement& root) {
+    setUiTheme(root.getIntAttribute("theme", 0));
 
-    setUiTheme(root->getIntAttribute("theme", 0));
+    const auto loadedPresetName = root.getStringAttribute("presetName");
+    if (loadedPresetName.isNotEmpty())
+        currentPresetName = loadedPresetName;
 
-    const auto fxOrderStr = root->getStringAttribute("fxOrder");
+    const auto fxOrderStr = root.getStringAttribute("fxOrder");
     if (fxOrderStr.isNotEmpty()) {
         auto tokens = juce::StringArray::fromTokens(fxOrderStr, ",", "");
         if (tokens.size() == 4) {
@@ -640,17 +825,17 @@ void MonolithAudioProcessor::setStateInformation(const void* data, int sizeInByt
         resetFxOrder();
     }
 
-    if (auto* apvtsXml = root->getChildByName(apvts.state.getType())) {
+    if (auto* apvtsXml = root.getChildByName(apvts.state.getType())) {
         apvts.replaceState(juce::ValueTree::fromXml(*apvtsXml));
     }
 
-    if (auto* modXml = root->getChildByName("ModMatrix"))
+    if (auto* modXml = root.getChildByName("ModMatrix"))
         modMatrix.fromXml(*modXml);
 
-    if (auto* sceneXml = root->getChildByName("Scenes"))
+    if (auto* sceneXml = root.getChildByName("Scenes"))
         sceneManager.fromXml(*sceneXml, apvts);
 
-    if (auto* tuningXml = root->getChildByName("Tuning")) {
+    if (auto* tuningXml = root.getChildByName("Tuning")) {
         const int preset = tuningXml->getIntAttribute("preset", 0);
         const auto scl = tuningXml->getStringAttribute("scl");
         const auto kbm = tuningXml->getStringAttribute("kbm");
@@ -663,7 +848,25 @@ void MonolithAudioProcessor::setStateInformation(const void* data, int sizeInByt
         lastTuningChoice = tuning.getCurrentPreset();
     }
 
+    for (auto* h : sceneOrderedHandles) {
+        if (h && h->rawPtr)
+            h->lastSeenRaw = h->rawPtr->load(std::memory_order_relaxed);
+    }
     sceneOverrideActive.store(false, std::memory_order_release);
+}
+
+void MonolithAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
+    if (auto root = createStateXml())
+        copyXmlToBinary(*root, destData);
+}
+
+void MonolithAudioProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    std::unique_ptr<juce::XmlElement> root(getXmlFromBinary(data, sizeInBytes));
+    if (!root || !root->hasTagName("MonolithPluginState"))
+        return;
+
+    applyStateXml(*root);
+    undoManager.clearUndoHistory();
 }
 
 juce::AudioProcessorEditor* MonolithAudioProcessor::createEditor() {
