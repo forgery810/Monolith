@@ -604,10 +604,13 @@ void MonolithAudioProcessor::triggerPanic() {
 }
 
 juce::File MonolithAudioProcessor::getUserPresetDirectory() const {
-    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                   .getChildFile("Forgery")
-                   .getChildFile("Monolith")
-                   .getChildFile("Presets");
+    auto baseDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+#if JUCE_MAC
+    baseDir = baseDir.getChildFile("Application Support");
+#endif
+    auto dir = baseDir.getChildFile("Forgery")
+                      .getChildFile("Monolith")
+                      .getChildFile("Presets");
     if (!dir.exists())
         dir.createDirectory();
     return dir;

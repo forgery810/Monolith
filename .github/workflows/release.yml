@@ -1,0 +1,178 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version label
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/*") {
+            $ver = $env:GITHUB_REF_NAME
+          } else {
+            $ver = "dev-" + $env:GITHUB_SHA.Substring(0, 7)
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+
+      - name: Run DSP Smoke Test
+        run: .\build\Monolith_DspSmokeTest_artefacts\Release\Monolith_DspSmokeTest.exe
+
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $pkgName = "Monolith-$ver-Windows-x64"
+          $stage = "dist\$pkgName"
+
+          New-Item -ItemType Directory -Force -Path "$stage\VST3", "$stage\CLAP", "$stage\Standalone" | Out-Null
+
+          Copy-Item -Recurse "build\Monolith_artefacts\Release\VST3\Monolith.vst3" "$stage\VST3\"
+          Copy-Item -Recurse "build\MonolithFX_artefacts\Release\VST3\Monolith FX.vst3" "$stage\VST3\"
+          Copy-Item -Recurse "build\Monolith_artefacts\Release\CLAP\Monolith.clap" "$stage\CLAP\"
+          Copy-Item -Recurse "build\MonolithFX_artefacts\Release\CLAP\Monolith FX.clap" "$stage\CLAP\"
+          Copy-Item "build\Monolith_artefacts\Release\Standalone\Monolith.exe" "$stage\Standalone\"
+          Copy-Item "README.md" "$stage\"
+
+          Compress-Archive -Path $stage -DestinationPath "dist\$pkgName.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-windows-x64
+          path: dist/*.zip
+
+  build-macos:
+    name: macOS (Universal arm64 + x86_64)
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version label
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+
+      - name: Run DSP Smoke Test
+        run: ./build/Monolith_DspSmokeTest_artefacts/Release/Monolith_DspSmokeTest
+
+      - name: Stage, Ad-Hoc Sign, and Package macOS release
+        run: |
+          VER="${{ steps.version.outputs.version }}"
+          PKG_NAME="Monolith-${VER}-macOS-Universal"
+          STAGE="dist/${PKG_NAME}"
+
+          mkdir -p "${STAGE}/AU" "${STAGE}/VST3" "${STAGE}/CLAP" "${STAGE}/Standalone"
+
+          cp -R "build/Monolith_artefacts/Release/AU/Monolith.component" "${STAGE}/AU/"
+          cp -R "build/MonolithFX_artefacts/Release/AU/Monolith FX.component" "${STAGE}/AU/"
+          cp -R "build/Monolith_artefacts/Release/VST3/Monolith.vst3" "${STAGE}/VST3/"
+          cp -R "build/MonolithFX_artefacts/Release/VST3/Monolith FX.vst3" "${STAGE}/VST3/"
+          cp -R "build/Monolith_artefacts/Release/CLAP/Monolith.clap" "${STAGE}/CLAP/"
+          cp -R "build/MonolithFX_artefacts/Release/CLAP/Monolith FX.clap" "${STAGE}/CLAP/"
+          cp -R "build/Monolith_artefacts/Release/Standalone/Monolith.app" "${STAGE}/Standalone/"
+          cp "README.md" "${STAGE}/"
+
+          for bundle in \
+            "${STAGE}/AU/Monolith.component" \
+            "${STAGE}/AU/Monolith FX.component" \
+            "${STAGE}/VST3/Monolith.vst3" \
+            "${STAGE}/VST3/Monolith FX.vst3" \
+            "${STAGE}/CLAP/Monolith.clap" \
+            "${STAGE}/CLAP/Monolith FX.clap" \
+            "${STAGE}/Standalone/Monolith.app"; do
+            codesign --force --deep --sign - "$bundle"
+          done
+
+          cat << 'EOF' > "${STAGE}/INSTALL-macOS.txt"
+          MONOLITH // LAB-09 — macOS Installation (Universal: Apple Silicon & Intel)
+
+          1. Copy the plugin bundles into your system (or ~/Library) plugin folders:
+             - AU (Logic Pro / GarageBand):
+                 Copy AU/*.component  -->  /Library/Audio/Plug-Ins/Components/
+             - VST3:
+                 Copy VST3/*.vst3     -->  /Library/Audio/Plug-Ins/VST3/
+             - CLAP:
+                 Copy CLAP/*.clap     -->  /Library/Audio/Plug-Ins/CLAP/
+             - Standalone:
+                 Copy Standalone/Monolith.app  -->  /Applications/
+
+          2. Gatekeeper Note (Ad-Hoc Signed Build):
+             Because this release is ad-hoc signed rather than Apple-notarized, macOS
+             may quarantine downloaded bundles. Before scanning in your DAW, run:
+
+               xattr -cr "/Library/Audio/Plug-Ins/Components/Monolith.component" \
+                         "/Library/Audio/Plug-Ins/Components/Monolith FX.component" \
+                         "/Library/Audio/Plug-Ins/VST3/Monolith.vst3" \
+                         "/Library/Audio/Plug-Ins/VST3/Monolith FX.vst3" \
+                         "/Library/Audio/Plug-Ins/CLAP/Monolith.clap" \
+                         "/Library/Audio/Plug-Ins/CLAP/Monolith FX.clap" \
+                         "/Applications/Monolith.app"
+
+             (Or run `xattr -cr` on the unzipped folder before copying the files.)
+
+          3. Rescan plugins in your DAW.
+          EOF
+
+          ditto -c -k --sequesterRsrc --keepParent "${STAGE}" "dist/${PKG_NAME}.zip"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-macos-universal
+          path: dist/*.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.zip --clobber
+          else
+            gh release create "$TAG" artifacts/*.zip \
+              --title "Monolith ${TAG}" \
+              --generate-notes
+          fi
