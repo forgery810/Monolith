@@ -31,11 +31,15 @@ public:
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
+    bool keyPressed(const juce::KeyPress& key) override;
 
 private:
     void timerCallback() override;
     void openSclChooser();
     void openKbmChooser();
+    void openSavePresetChooser();
+    void refreshPresetList();
+    void stepPreset(int delta);
     void updateSectionVisualStates();
     void applyUiTheme(int themeIndex);
     void layoutLowerDeck();
@@ -47,6 +51,17 @@ private:
     ui::BrutalistLookAndFeel lnf;
 
     // Header Controls
+    juce::TextButton presetPrevBtn { "<" };
+    juce::ComboBox presetBox;
+    juce::TextButton presetNextBtn { ">" };
+    juce::TextButton presetSaveBtn { "SAVE" };
+    juce::TextButton presetInitBtn { "INIT" };
+    juce::TextButton undoBtn { "UNDO" };
+    juce::TextButton redoBtn { "REDO" };
+    juce::TextButton panicBtn { "PANIC" };
+    std::vector<MonolithAudioProcessor::PresetEntry> cachedPresets;
+    juce::String lastSyncedPresetName;
+
     juce::ComboBox voiceModeBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> voiceModeAtt;
     juce::ToggleButton droneLatchBtn { "DRONE LATCH" };
@@ -121,6 +136,7 @@ private:
     juce::Rectangle<int> lowerDeckBounds;
     juce::Rectangle<int> panelSpecBounds, panelTapeBounds, panelFilterBounds, panelReverbBounds;
     juce::Rectangle<int> voiceLedStrip, meterBarBounds;
+    int headerTitleWidth = 212;
 
     std::array<int, 4> cachedFxOrder { 0, 1, 2, 3 };
     int hoveredFxStage  = -1;

@@ -67,11 +67,16 @@ Master Output + Soft Safety Limiter ──► Lissajous Phase Scope & Peak Telem
 - **Monolith Drone** unison mode stacking all 6 voices with symmetric detune and stereo spread; supports continuous **Drone Latch** without MIDI input.
 - **Built-in Tunings**: `12-TET Equal`, `Just Intonation`, `Slendro 5-Tone`, `Dark Phrygian`, `Bohlen-Pierce`, `Hydrophone Harmonic`, plus `.scl` & `.kbm` Scala file loaders.
 
-### 3. Modulation System, Per-Section Bypass & Scenes I–IV
+### 3. Modulation System, Per-Section Bypass & Dynamic FX Ordering
 - **Per-Section ON/OFF Toggles**: Every major DSP bay (`Engine A`, `Engine B`, `Spectral Freeze & Smear`, `Tape & Mechanical Wear`, `Dual Filter Matrix`, `Abyssal FDN & Looper`, and `Modulation`) has an independent **ON / OFF** bypass pill directly in its title bar so you can audition and isolate each stage's sonic contribution (excluded from Scene Morph overwrites) and save CPU when bypassed.
+- **Drag-to-Reorder FX Chain**: Drag any lower-deck FX panel title bar (or right-click it) to reorder `Spectral`, `Tape`, `Filter`, and `Reverb` in real time with click-free crossfading.
 - **6 Software-Native Modulators**: 2 ultra-slow LFOs (cycles up to 10 minutes / `0.00167 Hz`), Lorenz/Rössler RK4 Chaos Attractor (`CX`, `CY`, `CZ`), 16-bit Turing Shift Register (`TR`), Stereo Envelope Follower (`EV`), and MIDI MPE/Aftertouch (`MP`).
 - **Drag & Right-Click Assignment**: Drag any modulator badge (`L1`, `L2`, `CX`, `CY`, `CZ`, `TR`, `EV`, `MP`) onto any knob or the X/Y pad, right-click any knob to assign/adjust/clear routes, or open the **MATRIX** overlay drawer. Every modulated knob displays animated bipolar range rings (`-100%` dashed grey to `+100%` solid white).
-- **4 Morphable Performance Scenes (`I–IV`)**: Pre-loaded with `HYDROPHONE`, `RADIATION`, `GLASS MONOLITH`, and `IRON CATHEDRAL`. Arm **CAPTURE** to overwrite any slot, and sweep continuously across all 4 states using the **Scene Morph** slider (automatable in any DAW).
+
+### 4. Preset Browser, Morphable Scenes I–IV, Undo/Redo & Panic
+- **Compact Preset Browser**: Step through 6 built-in factory patches (`Lab-09 Default`, `Init Clean`, `Submerged Hydrophone`, `Geiger Fallout`, `Glass Cathedral`, `Iron Foundry`) and user `.monolith` presets (`%APPDATA%\Forgery\Monolith\Presets`) with `<` / `>`, `SAVE`, and `INIT`. Presets store all parameters, all 4 scenes, modulation routes, FX chain order, theme, and loaded `.scl`/`.kbm` tuning.
+- **4 Morphable Performance Scenes (`I–IV`)**: Pre-loaded with `HYDROPHONE`, `RADIATION`, `GLASS MONOLITH`, and `IRON CATHEDRAL`. Arm **CAPTURE** (or right-click any scene button) to store your current state into a slot, right-click a scene button to **Rename** it inline, and sweep smoothly across all 4 states using the **Scene Morph** slider (with click-free generator, morph-mode, and filter transitions).
+- **Undo / Redo & Panic**: Header `UNDO` / `REDO` buttons (`Ctrl+Z` / `Ctrl+Y`) track parameter edits, scene recalls, and preset loads; **PANIC** immediately kills all active voices, clears reverb/spectral/delay tails, and disarms `DRONE LATCH` and `SPECTRAL FREEZE`.
 
 ---
 
@@ -79,12 +84,18 @@ Master Output + Soft Safety Limiter ──► Lissajous Phase Scope & Peak Telem
 
 ```powershell
 cmake -S "c:\Users\tyson\Work\MPC Plugins\Monolith" -B "c:\Users\tyson\Work\MPC Plugins\Monolith\build" -G "Visual Studio 16 2019" -A x64
-cmake --build "c:\Users\tyson\Work\MPC Plugins\Monolith\build" --config Release --target Monolith_VST3 Monolith_Standalone Monolith_DspSmokeTest -j 8
+cmake --build "c:\Users\tyson\Work\MPC Plugins\Monolith\build" --config Release --parallel
 ```
 
-### Installing the VST3
-Copy `build\Monolith_artefacts\Release\VST3\Monolith.vst3` into:
-```
-C:\Program Files\Common Files\VST3\
-```
+### Installing the Plugins (VST3 & CLAP)
+- **VST3** — Copy both `build\Monolith_artefacts\Release\VST3\Monolith.vst3` and `build\MonolithFX_artefacts\Release\VST3\Monolith FX.vst3` (for Effect-classified audio-in routing in hosts like FL Studio) into:
+  ```
+  C:\Program Files\Common Files\VST3\
+  ```
+- **CLAP** — Copy `build\Monolith_artefacts\Release\CLAP\Monolith.clap` and `build\MonolithFX_artefacts\Release\CLAP\Monolith FX.clap` into:
+  ```
+  C:\Program Files\Common Files\CLAP\
+  ```
+- **Standalone** — Run `build\Monolith_artefacts\Release\Standalone\Monolith.exe`.
+
 Then rescan plugins in your DAW.

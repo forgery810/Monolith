@@ -19,6 +19,7 @@ void PolyDroneSynth::prepare(double sampleRate) {
         voices[static_cast<size_t>(i)].prepare(sr, i);
         sustainedByPedal[static_cast<size_t>(i)] = false;
     }
+    extFxVoice.prepare(sr, kNumVoices);
     reset();
 }
 
@@ -27,6 +28,7 @@ void PolyDroneSynth::reset() {
         voices[static_cast<size_t>(i)].reset();
         sustainedByPedal[static_cast<size_t>(i)] = false;
     }
+    extFxVoice.reset();
     sustainDown = false;
     prevVoiceMode = -1;
     prevDroneLatch = false;
@@ -242,11 +244,30 @@ void PolyDroneSynth::renderBlock(const SynthControlState& state,
     std::fill(outL, outL + numSamples, 0.0f);
     std::fill(outR, outR + numSamples, 0.0f);
 
+    bool anySynthVoiceActive = false;
     for (int i = 0; i < kNumVoices; ++i) {
         if (!voices[static_cast<size_t>(i)].isActive())
             continue;
+        anySynthVoiceActive = true;
         voices[static_cast<size_t>(i)].renderBlockAccum(
             vp, tuning, extInL, extInR, state.stereoSpread, kVoiceScale, outL, outR, numSamples);
+    }
+
+    // Free-run external stereo FX processing for algorithms 13..16 (indices 12..15)
+    // when no MIDI/drone synth voices are active so live audio passes through immediately.
+    const bool aIsExt = vp.aEnabled && (vp.aAlgo >= 12);
+    const bool bIsExt = vp.bEnabled && (vp.bAlgo >= 12);
+    if (!anySynthVoiceActive && (aIsExt || bIsExt) && extInL != nullptr) {
+        if (!extFxVoice.isHeld())
+            extFxVoice.noteOn(state.droneRootNote, 1.0f, 1, 0.0f, 0.5f);
+        VoiceRenderParams fxVp = vp;
+        fxVp.aEnabled      = aIsExt;
+        fxVp.bEnabled      = bIsExt;
+        fxVp.ampAttackSec  = 0.01f;
+        fxVp.ampReleaseSec = 0.12f;
+        extFxVoice.renderBlockAccum(fxVp, tuning, extInL, extInR, state.stereoSpread, 1.0f, outL, outR, numSamples);
+    } else if (extFxVoice.isHeld()) {
+        extFxVoice.noteOff();
     }
 
     uint32_t mask = 0;

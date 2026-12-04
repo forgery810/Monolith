@@ -110,6 +110,15 @@ private:
     SoundEngine layerA;
     SoundEngine layerB;
 
+    // Per-voice parameter smoothers & click-free morphMode transition
+    OnePoleSmooth smoothMorphX, smoothMorphY, smoothLevelA, smoothLevelB;
+    bool smoothersSeeded = false;
+    int   activeMorphMode = -1;
+    int   pendingMorphMode = -1;
+    int   morphModeFadePhase = 0; // 0 = steady, 1 = fading out, 2 = fading in
+    float morphModeFadeGain  = 1.0f;
+    float morphModeFadeStep  = 1.0f / 384.0f;
+
     // 4-band stereo Spectral Cross-Convolver banks for A & B
     std::array<XConvBand, 4> xconvA {};
     std::array<XConvBand, 4> xconvB {};
