@@ -106,7 +106,7 @@ Then rescan plugins in your DAW.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel
+cmake --build build --config Release --parallel $(sysctl -n hw.ncpu)
 ```
 
 > By default, CMake builds a Universal Binary (`arm64;x86_64`) targeting macOS 11.0+. For a faster single-architecture local build, pass `-DCMAKE_OSX_ARCHITECTURES=arm64` (or `x86_64`).
