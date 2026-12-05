@@ -81,7 +81,7 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
 
       - name: Build Release
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel $(sysctl -n hw.ncpu)
 
       - name: Run DSP Smoke Test
         run: ./build/Monolith_DspSmokeTest_artefacts/Release/Monolith_DspSmokeTest
