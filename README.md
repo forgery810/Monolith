@@ -134,3 +134,32 @@ xattr -cr /path/to/Monolith-*-macOS-Universal
 ```
 
 Then rescan plugins in your DAW.
+
+---
+
+## Building & Installation (Linux x86_64 — CLAP)
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target Monolith_CLAP MonolithFX_CLAP --parallel $(nproc)
+```
+
+### Installing the CLAP Plugins
+Copy `build/Monolith_artefacts/Release/CLAP/Monolith.clap` and `build/MonolithFX_artefacts/Release/CLAP/Monolith FX.clap` into:
+- **Per-user (recommended)**: `~/.clap/`
+- **System-wide**: `/usr/lib/clap/`
+
+Then rescan plugins in your DAW.
+
+---
+
+## Separate CLAP GitHub Releases
+
+CLAP-only builds (Windows x64, macOS Universal, and Linux x86_64) are published independently via `.github/workflows/release-clap.yml`:
+
+```bash
+git tag clap-v1.0.0
+git push origin clap-v1.0.0
+```
+
+This creates a separate `Monolith CLAP v1.0.0` GitHub Release without modifying the main `v*` release workflow. You can also trigger CLAP artifact builds manually from the **Actions** tab (`Build & Release (CLAP)` -> **Run workflow**).

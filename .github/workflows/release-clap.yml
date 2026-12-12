@@ -1,0 +1,243 @@
+name: Build & Release (CLAP)
+
+on:
+  push:
+    tags:
+      - 'clap-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-clap:
+    name: Windows CLAP (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version label
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/*") {
+            $ver = $env:GITHUB_REF_NAME -replace '^clap-', ''
+          } else {
+            $ver = "dev-" + $env:GITHUB_SHA.Substring(0, 7)
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64
+
+      - name: Build CLAP Release & Smoke Test
+        run: cmake --build build --config Release --target Monolith_CLAP MonolithFX_CLAP Monolith_DspSmokeTest --parallel
+
+      - name: Run DSP Smoke Test
+        run: .\build\Monolith_DspSmokeTest_artefacts\Release\Monolith_DspSmokeTest.exe
+
+      - name: Package Windows CLAP release
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $pkgName = "Monolith-$ver-CLAP-Windows-x64"
+          $stage = "dist\$pkgName"
+
+          New-Item -ItemType Directory -Force -Path "$stage" | Out-Null
+
+          Copy-Item -Recurse "build\Monolith_artefacts\Release\CLAP\Monolith.clap" "$stage\"
+          Copy-Item -Recurse "build\MonolithFX_artefacts\Release\CLAP\Monolith FX.clap" "$stage\"
+          Copy-Item "README.md" "$stage\"
+
+          @"
+          MONOLITH // LAB-09 — Windows CLAP Installation (x64)
+
+          1. Copy both CLAP plugins into your system CLAP folder:
+               Monolith.clap      -->  C:\Program Files\Common Files\CLAP\
+               Monolith FX.clap   -->  C:\Program Files\Common Files\CLAP\
+
+          2. Rescan plugins in your DAW (Bitwig Studio, REAPER, FL Studio, etc.).
+          "@ | Set-Content -Path "$stage\INSTALL-CLAP-Windows.txt" -Encoding UTF8
+
+          Compress-Archive -Path $stage -DestinationPath "dist\$pkgName.zip" -Force
+
+      - name: Upload Windows CLAP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-clap-windows-x64
+          path: dist/*.zip
+
+  build-macos-clap:
+    name: macOS CLAP (Universal arm64 + x86_64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine version label
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "version=${GITHUB_REF_NAME#clap-}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build CLAP Release & Smoke Test
+        run: cmake --build build --config Release --target Monolith_CLAP MonolithFX_CLAP Monolith_DspSmokeTest --parallel $(sysctl -n hw.ncpu)
+
+      - name: Run DSP Smoke Test
+        run: ./build/Monolith_DspSmokeTest_artefacts/Release/Monolith_DspSmokeTest
+
+      - name: Stage, Ad-Hoc Sign, and Package macOS CLAP release
+        run: |
+          VER="${{ steps.version.outputs.version }}"
+          PKG_NAME="Monolith-${VER}-CLAP-macOS-Universal"
+          STAGE="dist/${PKG_NAME}"
+
+          mkdir -p "${STAGE}"
+
+          cp -R "build/Monolith_artefacts/Release/CLAP/Monolith.clap" "${STAGE}/"
+          cp -R "build/MonolithFX_artefacts/Release/CLAP/Monolith FX.clap" "${STAGE}/"
+          cp "README.md" "${STAGE}/"
+
+          for bundle in \
+            "${STAGE}/Monolith.clap" \
+            "${STAGE}/Monolith FX.clap"; do
+            codesign --force --deep --sign - "$bundle"
+          done
+
+          cat << 'EOF' > "${STAGE}/INSTALL-CLAP-macOS.txt"
+          MONOLITH // LAB-09 — macOS CLAP Installation (Universal: Apple Silicon & Intel)
+
+          1. Copy both CLAP bundles into your system (or ~/Library) CLAP folder:
+               Monolith.clap     -->  /Library/Audio/Plug-Ins/CLAP/
+               Monolith FX.clap  -->  /Library/Audio/Plug-Ins/CLAP/
+
+          2. Gatekeeper Note (Ad-Hoc Signed Build):
+             Because this release is ad-hoc signed rather than Apple-notarized, macOS
+             may quarantine downloaded bundles. Before scanning in your DAW, run:
+
+               xattr -cr "/Library/Audio/Plug-Ins/CLAP/Monolith.clap" \
+                         "/Library/Audio/Plug-Ins/CLAP/Monolith FX.clap"
+
+             (Or run `xattr -cr` on the unzipped folder before copying the files.)
+
+          3. Rescan plugins in your DAW.
+          EOF
+
+          ditto -c -k --sequesterRsrc --keepParent "${STAGE}" "dist/${PKG_NAME}.zip"
+
+      - name: Upload macOS CLAP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-clap-macos-universal
+          path: dist/*.zip
+
+  build-linux-clap:
+    name: Linux CLAP (x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libfreetype6-dev \
+            libfontconfig1-dev \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev
+
+      - name: Determine version label
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "version=${GITHUB_REF_NAME#clap-}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure CMake
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build CLAP Release & Smoke Test
+        run: cmake --build build --target Monolith_CLAP MonolithFX_CLAP Monolith_DspSmokeTest --parallel $(nproc)
+
+      - name: Run DSP Smoke Test
+        run: ./build/Monolith_DspSmokeTest_artefacts/Release/Monolith_DspSmokeTest
+
+      - name: Package Linux CLAP release
+        run: |
+          VER="${{ steps.version.outputs.version }}"
+          PKG_NAME="Monolith-${VER}-CLAP-Linux-x86_64"
+          STAGE="dist/${PKG_NAME}"
+
+          mkdir -p "${STAGE}"
+
+          cp "build/Monolith_artefacts/Release/CLAP/Monolith.clap" "${STAGE}/"
+          cp "build/MonolithFX_artefacts/Release/CLAP/Monolith FX.clap" "${STAGE}/"
+          cp "README.md" "${STAGE}/"
+
+          cat << 'EOF' > "${STAGE}/INSTALL-CLAP-Linux.txt"
+          MONOLITH // LAB-09 — Linux CLAP Installation (x86_64)
+
+          1. Copy both CLAP binaries into your user or system CLAP folder:
+             - Per-user (recommended):
+                 mkdir -p ~/.clap
+                 cp "Monolith.clap" "Monolith FX.clap" ~/.clap/
+             - System-wide:
+                 sudo mkdir -p /usr/lib/clap
+                 sudo cp "Monolith.clap" "Monolith FX.clap" /usr/lib/clap/
+
+          2. Rescan plugins in your DAW (Bitwig Studio, REAPER, Ardour, Carla, etc.).
+          EOF
+
+          (cd dist && zip -r "${PKG_NAME}.zip" "${PKG_NAME}")
+
+      - name: Upload Linux CLAP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-clap-linux-x86_64
+          path: dist/*.zip
+
+  release-clap:
+    name: Publish GitHub CLAP Release
+    needs: [build-windows-clap, build-macos-clap, build-linux-clap]
+    if: startsWith(github.ref, 'refs/tags/clap-v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download CLAP build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.zip --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "$TAG" artifacts/*.zip \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Monolith CLAP ${TAG#clap-}" \
+              --latest=false \
+              --generate-notes
+          fi
