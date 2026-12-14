@@ -152,9 +152,94 @@ jobs:
           name: monolith-macos-universal
           path: dist/*.zip
 
+  build-linux:
+    name: Linux (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libasound2-dev \
+            libfreetype6-dev \
+            libfontconfig1-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev \
+            libglu1-mesa-dev \
+            mesa-common-dev \
+            xvfb \
+            zip
+
+      - name: Determine version label
+        id: version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure CMake
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Release
+        run: cmake --build build --config Release --parallel $(nproc)
+
+      - name: Run DSP Smoke Test
+        run: xvfb-run -a ./build/Monolith_DspSmokeTest_artefacts/Release/Monolith_DspSmokeTest
+
+      - name: Package Linux release
+        run: |
+          VER="${{ steps.version.outputs.version }}"
+          PKG_NAME="Monolith-${VER}-Linux-x64"
+          STAGE="dist/${PKG_NAME}"
+
+          mkdir -p "${STAGE}/VST3" "${STAGE}/CLAP" "${STAGE}/Standalone"
+
+          cp -R "build/Monolith_artefacts/Release/VST3/Monolith.vst3" "${STAGE}/VST3/"
+          cp -R "build/MonolithFX_artefacts/Release/VST3/Monolith FX.vst3" "${STAGE}/VST3/"
+          cp "build/Monolith_artefacts/Release/CLAP/Monolith.clap" "${STAGE}/CLAP/"
+          cp "build/MonolithFX_artefacts/Release/CLAP/Monolith FX.clap" "${STAGE}/CLAP/"
+          cp "build/Monolith_artefacts/Release/Standalone/Monolith" "${STAGE}/Standalone/"
+          cp "README.md" "${STAGE}/"
+
+          cat << 'EOF' > "${STAGE}/INSTALL-Linux.txt"
+          MONOLITH // LAB-09 — Linux Installation (x86_64)
+
+          1. Copy the plugin files into your user (or system) plugin folders:
+             - VST3:
+                 Copy VST3/*.vst3  -->  ~/.vst3/
+             - CLAP:
+                 Copy CLAP/*.clap  -->  ~/.clap/
+             - Standalone:
+                 Run Standalone/Monolith (ensure executable: chmod +x Standalone/Monolith)
+
+          2. Rescan plugins in your DAW.
+          EOF
+
+          (cd dist && zip -r "${PKG_NAME}.zip" "${PKG_NAME}")
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: monolith-linux-x64
+          path: dist/*.zip
+
   release:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
