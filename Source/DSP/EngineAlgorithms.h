@@ -143,6 +143,8 @@ private:
     float cachedVocEnvDecay = 0.998f;
     float cachedBowDelayL = 400.0f;
     float cachedBowDelayR = 402.0f;
+    OnePoleSmooth smoothBowDelayL, smoothBowDelayR;
+    bool bowDelaySeeded = false;
 
     // Output tone / DC cleanup
     float toneLpL = 0.0f, toneLpR = 0.0f;

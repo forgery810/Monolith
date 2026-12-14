@@ -240,6 +240,11 @@ void MonolithAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerBl
     reorderPhase        = 0;
     reorderGain         = 1.0f;
     reorderFadeStep     = 1.0f / std::max(64.0f, static_cast<float>(sampleRate * 0.006));
+
+    tapeBypass          = FxBypassState{};
+    fltBypass           = FxBypassState{};
+    revBypass           = FxBypassState{};
+    fxBypassStep        = 1.0f / std::max(64.0f, static_cast<float>(sampleRate * 0.010));
 }
 
 void MonolithAudioProcessor::releaseResources() {
@@ -305,6 +310,9 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         tapeDegradation.reset();
         dualFilter.reset();
         abyssalReverb.reset();
+        tapeBypass = FxBypassState{};
+        fltBypass  = FxBypassState{};
+        revBypass  = FxBypassState{};
         mainOut.clear();
         peakOutL.store(0.0f, std::memory_order_relaxed);
         peakOutR.store(0.0f, std::memory_order_relaxed);
@@ -466,6 +474,51 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
             reorderPhase = 1;
         }
 
+        std::array<float, kSubChunk> dryFxL {};
+        std::array<float, kSubChunk> dryFxR {};
+        auto runWithBypassFade = [&](FxBypassState& st, bool enabled, auto&& resetFn, auto&& processFn) {
+            if (!st.seeded) {
+                st.gain = enabled ? 1.0f : 0.0f;
+                st.needsReset = enabled;
+                st.seeded = true;
+            }
+            if (!enabled && st.gain <= 0.0f) {
+                if (st.needsReset) {
+                    resetFn();
+                    st.needsReset = false;
+                }
+                return;
+            }
+            if (enabled && st.gain >= 1.0f) {
+                st.needsReset = true;
+                processFn();
+                return;
+            }
+            if (enabled && st.gain <= 0.0f && st.needsReset) {
+                resetFn();
+                st.needsReset = false;
+            }
+            for (int s = 0; s < chunk; ++s) {
+                dryFxL[static_cast<size_t>(s)] = chunkOutL[s];
+                dryFxR[static_cast<size_t>(s)] = chunkOutR[s];
+            }
+            processFn();
+            st.needsReset = true;
+            for (int s = 0; s < chunk; ++s) {
+                if (enabled)
+                    st.gain = std::min(1.0f, st.gain + fxBypassStep);
+                else
+                    st.gain = std::max(0.0f, st.gain - fxBypassStep);
+                const float w = st.gain * st.gain * (3.0f - 2.0f * st.gain);
+                chunkOutL[s] = dsp::lerpf(dryFxL[static_cast<size_t>(s)], chunkOutL[s], w);
+                chunkOutR[s] = dsp::lerpf(dryFxR[static_cast<size_t>(s)], chunkOutR[s], w);
+            }
+            if (!enabled && st.gain <= 0.0f) {
+                resetFn();
+                st.needsReset = false;
+            }
+        };
+
         const auto fxOrder = unpackFxOrder(activeAudioFxOrder);
         for (int stageIdx : fxOrder) {
             switch (static_cast<FxStage>(stageIdx)) {
@@ -481,42 +534,51 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
                     break;
                 }
                 case FxStage::Tape: {
-                    if (getNatural(cp.tapeEnabled) > 0.5f) {
-                        dsp::TapeParams tp;
-                        tp.wow      = getModulated(cp.tapeWow, ModTarget::TapeWow);
-                        tp.wear     = getModulated(cp.tapeWear, ModTarget::TapeWear);
-                        tp.sat      = getModulated(cp.tapeSat, ModTarget::TapeSat);
-                        tp.decimate = getModulated(cp.tapeDecimate, ModTarget::TapeDecimate);
-                        tapeDegradation.processBlock(chunkOutL, chunkOutR, chunk, tp);
-                    }
+                    const bool on = getNatural(cp.tapeEnabled) > 0.5f;
+                    runWithBypassFade(tapeBypass, on,
+                        [&]() { tapeDegradation.reset(); },
+                        [&]() {
+                            dsp::TapeParams tp;
+                            tp.wow      = getModulated(cp.tapeWow, ModTarget::TapeWow);
+                            tp.wear     = getModulated(cp.tapeWear, ModTarget::TapeWear);
+                            tp.sat      = getModulated(cp.tapeSat, ModTarget::TapeSat);
+                            tp.decimate = getModulated(cp.tapeDecimate, ModTarget::TapeDecimate);
+                            tapeDegradation.processBlock(chunkOutL, chunkOutR, chunk, tp);
+                        });
                     break;
                 }
                 case FxStage::Filter: {
-                    if (getNatural(cp.fltEnabled) > 0.5f) {
-                        dsp::FilterMatrixParams fp;
-                        fp.topology   = getIntChoice(cp.fltTopology);
-                        fp.flt1Type   = getIntChoice(cp.flt1Type);
-                        fp.flt1Cutoff = getModulated(cp.flt1Cutoff, ModTarget::Flt1Cutoff);
-                        fp.flt1Res    = getModulated(cp.flt1Res, ModTarget::Flt1Res);
-                        fp.flt2Type   = getIntChoice(cp.flt2Type);
-                        fp.flt2Cutoff = getModulated(cp.flt2Cutoff, ModTarget::Flt2Cutoff);
-                        fp.flt2Res    = getModulated(cp.flt2Res, ModTarget::Flt2Res);
-                        fp.drive      = getModulated(cp.fltDrive, ModTarget::FltDrive);
-                        dualFilter.processBlock(chunkOutL, chunkOutR, chunk, fp);
-                    }
+                    const bool on = getNatural(cp.fltEnabled) > 0.5f;
+                    runWithBypassFade(fltBypass, on,
+                        [&]() { dualFilter.reset(); },
+                        [&]() {
+                            dsp::FilterMatrixParams fp;
+                            fp.topology   = getIntChoice(cp.fltTopology);
+                            fp.flt1Type   = getIntChoice(cp.flt1Type);
+                            fp.flt1Cutoff = getModulated(cp.flt1Cutoff, ModTarget::Flt1Cutoff);
+                            fp.flt1Res    = getModulated(cp.flt1Res, ModTarget::Flt1Res);
+                            fp.flt2Type   = getIntChoice(cp.flt2Type);
+                            fp.flt2Cutoff = getModulated(cp.flt2Cutoff, ModTarget::Flt2Cutoff);
+                            fp.flt2Res    = getModulated(cp.flt2Res, ModTarget::Flt2Res);
+                            fp.drive      = getModulated(cp.fltDrive, ModTarget::FltDrive);
+                            dualFilter.processBlock(chunkOutL, chunkOutR, chunk, fp);
+                        });
                     break;
                 }
                 case FxStage::Reverb: {
-                    if (getNatural(cp.revEnabled) > 0.5f) {
-                        dsp::ReverbParams rp;
-                        rp.size        = getModulated(cp.revSize, ModTarget::RevSize);
-                        rp.decay       = getModulated(cp.revDecay, ModTarget::RevDecay);
-                        rp.damp        = getModulated(cp.revDamp, ModTarget::RevDamp);
-                        rp.shimmer     = getModulated(cp.revShimmer, ModTarget::RevShimmer);
-                        rp.loopPitchSt = loopPitchSemitones(getIntChoice(cp.revLoopPitch));
-                        rp.mix         = getModulated(cp.revMix, ModTarget::RevMix);
-                        abyssalReverb.processBlock(chunkOutL, chunkOutR, chunk, rp);
-                    }
+                    const bool on = getNatural(cp.revEnabled) > 0.5f;
+                    runWithBypassFade(revBypass, on,
+                        [&]() { abyssalReverb.reset(); },
+                        [&]() {
+                            dsp::ReverbParams rp;
+                            rp.size        = getModulated(cp.revSize, ModTarget::RevSize);
+                            rp.decay       = getModulated(cp.revDecay, ModTarget::RevDecay);
+                            rp.damp        = getModulated(cp.revDamp, ModTarget::RevDamp);
+                            rp.shimmer     = getModulated(cp.revShimmer, ModTarget::RevShimmer);
+                            rp.loopPitchSt = loopPitchSemitones(getIntChoice(cp.revLoopPitch));
+                            rp.mix         = getModulated(cp.revMix, ModTarget::RevMix);
+                            abyssalReverb.processBlock(chunkOutL, chunkOutR, chunk, rp);
+                        });
                     break;
                 }
                 default:

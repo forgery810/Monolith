@@ -88,6 +88,8 @@ void SoundEngine::prepare(double sampleRate, uint32_t seedOffset) {
 
     delayBufL.assign(kMaxDelaySamples, 0.0f);
     delayBufR.assign(kMaxDelaySamples, 0.0f);
+    smoothBowDelayL.setTimeMs(3.0f, sr);
+    smoothBowDelayR.setTimeMs(3.0f, sr);
     dcL.prepare(sr, 10.0f);
     dcR.prepare(sr, 10.0f);
     reset();
@@ -98,6 +100,7 @@ void SoundEngine::reset() {
     std::fill(delayBufR.begin(), delayBufR.end(), 0.0f);
     delayWriteIdx = 0;
     wgLpL = wgLpR = 0.0f;
+    bowDelaySeeded = false;
 
     for (int i = 0; i < 8; ++i) {
         phasesL[static_cast<size_t>(i)] = rng.nextFloat();
@@ -145,6 +148,7 @@ void SoundEngine::resetAlgorithmState(int oldAlgo, int newAlgo) noexcept {
         std::fill(delayBufR.begin(), delayBufR.end(), 0.0f);
         delayWriteIdx = 0;
         wgLpL = wgLpR = 0.0f;
+        bowDelaySeeded = false;
     }
 
     fmFeedback.fill(0.0f);
@@ -184,6 +188,7 @@ void SoundEngine::triggerNote(uint32_t seedOffset) {
     algoFadePhase = 0;
     algoFadeGain = 1.0f;
     blockPrepared = false;
+    bowDelaySeeded = false;
 }
 
 void SoundEngine::prepareBlock(const EngineParams& p) noexcept {
@@ -210,6 +215,11 @@ void SoundEngine::prepareBlockForAlgo(const EngineParams& p, int algo) noexcept 
             cachedBowDelayL = clampf(srF / f - 0.5f, 4.0f, static_cast<float>(kMaxDelaySamples - 8));
             const float detuneRatio = 1.0f + 0.0045f * (0.2f + p.texture);
             cachedBowDelayR = clampf(cachedBowDelayL * detuneRatio, 4.0f, static_cast<float>(kMaxDelaySamples - 8));
+            if (!bowDelaySeeded) {
+                smoothBowDelayL.reset(cachedBowDelayL);
+                smoothBowDelayR.reset(cachedBowDelayR);
+                bowDelaySeeded = true;
+            }
             break;
         }
         case 4: {
@@ -360,8 +370,10 @@ void SoundEngine::processBlock(const EngineParams& p, const float* extInL, const
 
 // 0: Bowed Metallic Waveguide
 void SoundEngine::processBowedWaveguide(const EngineParams& p, float& outL, float& outR) noexcept {
-    const float tapL = readDelayHermite(delayBufL, delayWriteIdx, cachedBowDelayL);
-    const float tapR = readDelayHermite(delayBufR, delayWriteIdx, cachedBowDelayR);
+    const float dL = smoothBowDelayL.process(cachedBowDelayL);
+    const float dR = smoothBowDelayR.process(cachedBowDelayR);
+    const float tapL = readDelayHermite(delayBufL, delayWriteIdx, dL);
+    const float tapR = readDelayHermite(delayBufR, delayWriteIdx, dR);
 
     const float bowVel = 0.22f + 0.35f * p.texture;
     const float rosinL = rng.nextBipolar() * (0.045f + 0.095f * p.texture);

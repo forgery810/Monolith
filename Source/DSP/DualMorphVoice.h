@@ -44,6 +44,7 @@ public:
     void forceSilent();
 
     void setUnisonOffsets(float detuneCents, float panPos) noexcept;
+    void setMidiNote(int note) noexcept { midiNote = note; }
     void setMpePitch(float bendSemis) noexcept { mpeBendSt = bendSemis; }
     void setMpePressure(float pressure) noexcept { mpePressure = clamp01(pressure); }
     void setMpeSlide(float slide) noexcept { mpeSlide = clamp01(slide); }
@@ -110,9 +111,17 @@ private:
     SoundEngine layerA;
     SoundEngine layerB;
 
-    // Per-voice parameter smoothers & click-free morphMode transition
+    // Per-voice parameter smoothers & click-free morphMode / generator power transitions
     OnePoleSmooth smoothMorphX, smoothMorphY, smoothLevelA, smoothLevelB;
+    OnePoleSmooth smoothBaseFreq1, smoothBaseFreq2;
     bool smoothersSeeded = false;
+    bool baseFreqSeeded = false;
+    bool powerSeeded = false;
+    float powerGainA = 1.0f;
+    float powerGainB = 1.0f;
+    float powerFadeStep = 1.0f / 480.0f;
+    bool layerANeedsReset = false;
+    bool layerBNeedsReset = false;
     int   activeMorphMode = -1;
     int   pendingMorphMode = -1;
     int   morphModeFadePhase = 0; // 0 = steady, 1 = fading out, 2 = fading in

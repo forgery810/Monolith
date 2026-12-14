@@ -38,6 +38,7 @@ void SpectralEngine::prepare(double sampleRate) {
     }
 
     cachedTilt = -99.0f;
+    wetFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.010));
     updateTiltTable(0.0f);
     reset();
 }
@@ -58,6 +59,9 @@ void SpectralEngine::reset() {
     hopCounter = 0;
     waterfallSkipCounter = 0;
     wasFrozen = false;
+    bypassSeeded = false;
+    wetNeedsReset = false;
+    wetEnableGain = 1.0f;
 }
 
 void SpectralEngine::updateTiltTable(float tiltParam) noexcept {
@@ -84,12 +88,37 @@ void SpectralEngine::processBlock(float* left, float* right, int numSamples,
                                   WaterfallFifo* waterfallOut) noexcept {
     constexpr int mask = kFftSize - 1;
     const float mix = clamp01(params.mix);
-    const bool bypassSynthesis = (!params.enabled) || (mix < 0.002f && !params.freeze);
+    const bool wantActive = params.enabled && !(mix < 0.002f && !params.freeze);
+    if (!bypassSeeded) {
+        wetEnableGain = wantActive ? 1.0f : 0.0f;
+        wetNeedsReset = wantActive;
+        bypassSeeded = true;
+    }
+
+    const bool bypassSynthesis = (!wantActive) && (wetEnableGain <= 0.0f);
+    if (bypassSynthesis && wetNeedsReset) {
+        for (int ch = 0; ch < 2; ++ch) {
+            outRing[static_cast<size_t>(ch)].fill(0.0f);
+            storedMag[static_cast<size_t>(ch)].fill(0.0f);
+            prevInPhase[static_cast<size_t>(ch)].fill(0.0f);
+            synthPhase[static_cast<size_t>(ch)].fill(0.0f);
+        }
+        wasFrozen = false;
+        wetNeedsReset = false;
+    }
 
     if (!bypassSynthesis)
         updateTiltTable(params.tilt);
 
     for (int i = 0; i < numSamples; ++i) {
+        if (wantActive) {
+            if (wetEnableGain < 1.0f)
+                wetEnableGain = std::min(1.0f, wetEnableGain + wetFadeStep);
+            wetNeedsReset = true;
+        } else if (wetEnableGain > 0.0f) {
+            wetEnableGain = std::max(0.0f, wetEnableGain - wetFadeStep);
+        }
+
         const float inL = left[i];
         const float inR = right[i];
 
@@ -111,8 +140,10 @@ void SpectralEngine::processBlock(float* left, float* right, int numSamples,
             left[i]  = dryL;
             right[i] = dryR;
         } else {
-            left[i]  = lerpf(dryL, wetL, mix);
-            right[i] = lerpf(dryR, wetR, mix);
+            const float wg = wetEnableGain * wetEnableGain * (3.0f - 2.0f * wetEnableGain);
+            const float effMix = mix * wg;
+            left[i]  = lerpf(dryL, wetL, effMix);
+            right[i] = lerpf(dryR, wetR, effMix);
         }
 
         ringWriteIdx = (ringWriteIdx + 1) & mask;

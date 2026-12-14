@@ -49,6 +49,7 @@ public:
 
 private:
     void triggerMonolithChord(int rootNote, float velocity, float detuneCents);
+    void retuneMonolithChord(int rootNote) noexcept;
     void releaseMonolithVoices();
     int  allocatePolyVoice(int midiNote);
 

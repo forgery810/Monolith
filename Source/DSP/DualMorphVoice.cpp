@@ -42,6 +42,9 @@ void DualMorphVoice::prepare(double sampleRate, int voiceIndex) {
     smoothMorphY.setTimeMs(10.0f, sr);
     smoothLevelA.setTimeMs(10.0f, sr);
     smoothLevelB.setTimeMs(10.0f, sr);
+    smoothBaseFreq1.setTimeMs(10.0f, sr);
+    smoothBaseFreq2.setTimeMs(10.0f, sr);
+    powerFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.010));
     morphModeFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.008));
 
     static constexpr std::array<float, 4> kBandFreqs { 180.0f, 620.0f, 1900.0f, 5400.0f };
@@ -71,6 +74,12 @@ void DualMorphVoice::reset() {
     driftValA = 0.0f;
     driftValB = 0.0f;
     smoothersSeeded = false;
+    baseFreqSeeded = false;
+    powerSeeded = false;
+    powerGainA = 1.0f;
+    powerGainB = 1.0f;
+    layerANeedsReset = false;
+    layerBNeedsReset = false;
     activeMorphMode = -1;
     pendingMorphMode = -1;
     morphModeFadePhase = 0;
@@ -78,6 +87,8 @@ void DualMorphVoice::reset() {
 }
 
 void DualMorphVoice::noteOn(int note, float velocity, int channel, float unisonDetuneCents, float panPos) {
+    const bool wasAudible = (stage != Stage::Idle && envLevel > 1.0e-4f);
+
     midiNote = note;
     midiChannel = channel;
     velocityGain = clampf(velocity, 0.05f, 1.0f);
@@ -90,14 +101,23 @@ void DualMorphVoice::noteOn(int note, float velocity, int channel, float unisonD
     mpePressure = 0.0f;
     mpeSlide = 0.0f;
 
-    const uint32_t trigSeed = static_cast<uint32_t>(note * 131 + voiceIdx * 37 + channel * 17);
-    layerA.triggerNote(trigSeed);
-    layerB.triggerNote(trigSeed + 503u);
-    smoothersSeeded = false;
-    activeMorphMode = -1;
-    pendingMorphMode = -1;
-    morphModeFadePhase = 0;
-    morphModeFadeGain = 1.0f;
+    // Only randomize oscillator phases and snap smoothers when starting from silence.
+    // Retriggering an already-audible voice (e.g. voice stealing or live drone retrigger)
+    // must keep phases continuous to avoid waveform-discontinuity clicks.
+    if (!wasAudible) {
+        const uint32_t trigSeed = static_cast<uint32_t>(note * 131 + voiceIdx * 37 + channel * 17);
+        layerA.triggerNote(trigSeed);
+        layerB.triggerNote(trigSeed + 503u);
+        smoothersSeeded = false;
+        baseFreqSeeded = false;
+        powerSeeded = false;
+        layerANeedsReset = false;
+        layerBNeedsReset = false;
+        activeMorphMode = -1;
+        pendingMorphMode = -1;
+        morphModeFadePhase = 0;
+        morphModeFadeGain = 1.0f;
+    }
 }
 
 void DualMorphVoice::noteOff() {
@@ -110,6 +130,7 @@ void DualMorphVoice::forceSilent() {
     gateOpen = false;
     stage = Stage::Idle;
     envLevel = 0.0f;
+    baseFreqSeeded = false;
 }
 
 void DualMorphVoice::setUnisonOffsets(float detuneCents, float panPos) noexcept {
@@ -156,9 +177,26 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
     const float panR = fastSin01(p * 0.25f) * 1.4142135f * voiceScale;
     const float velModGain = velocityGain * (1.0f + 0.25f * mpePressure);
 
-    const bool runA = vp.aEnabled;
-    const bool runB = vp.bEnabled;
+    if (!powerSeeded) {
+        powerGainA = vp.aEnabled ? 1.0f : 0.0f;
+        powerGainB = vp.bEnabled ? 1.0f : 0.0f;
+        layerANeedsReset = vp.aEnabled;
+        layerBNeedsReset = vp.bEnabled;
+        powerSeeded = true;
+    }
+
+    const bool runA = vp.aEnabled || (powerGainA > 0.0f);
+    const bool runB = vp.bEnabled || (powerGainB > 0.0f);
     const bool bothEnabled = runA && runB;
+
+    if (!runA && layerANeedsReset) {
+        layerA.reset();
+        layerANeedsReset = false;
+    }
+    if (!runB && layerBNeedsReset) {
+        layerB.reset();
+        layerBNeedsReset = false;
+    }
 
     constexpr int kChunk = 64;
     for (int offset = 0; offset < numSamples; offset += kChunk) {
@@ -184,10 +222,19 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
         const float semiA = baseBend + vp.aPitchSt + (vp.aFineCents + unisonCents + driftCentsA) * 0.01f;
         const float semiB = baseBend + vp.bPitchSt + (vp.bFineCents + unisonCents * 1.03f + driftCentsB) * 0.01f;
 
+        const float targetBaseHz = tuning.getFrequency(midiNote, 0.0f);
+        if (!baseFreqSeeded) {
+            smoothBaseFreq1.reset(targetBaseHz);
+            smoothBaseFreq2.reset(targetBaseHz);
+            baseFreqSeeded = true;
+        }
+        const float ratioA = (std::abs(semiA) < 1.0e-5f) ? 1.0f : std::pow(2.0f, semiA / 12.0f);
+        const float ratioB = (std::abs(semiB) < 1.0e-5f) ? 1.0f : std::pow(2.0f, semiB / 12.0f);
+
         EngineParams epA;
         if (runA) {
             epA.algo    = vp.aAlgo;
-            epA.freqHz  = tuning.getFrequency(midiNote, semiA);
+            epA.freqHz  = clampf(smoothBaseFreq2.state * ratioA, 8.0f, 18000.0f);
             epA.tone    = clamp01(vp.aTone + 0.25f * mpeSlide);
             epA.texture = clamp01(vp.aTexture + 0.25f * mpePressure);
             layerA.prepareBlock(epA);
@@ -196,7 +243,7 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
         EngineParams epB;
         if (runB) {
             epB.algo    = vp.bAlgo;
-            epB.freqHz  = tuning.getFrequency(midiNote, semiB);
+            epB.freqHz  = clampf(smoothBaseFreq2.state * ratioB, 8.0f, 18000.0f);
             epB.tone    = clamp01(vp.bTone + 0.25f * mpeSlide);
             epB.texture = clamp01(vp.bTexture + 0.25f * mpePressure);
             layerB.prepareBlock(epB);
@@ -249,9 +296,32 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
                 }
             }
 
+            if (vp.aEnabled) {
+                if (powerGainA < 1.0f)
+                    powerGainA = std::min(1.0f, powerGainA + powerFadeStep);
+                layerANeedsReset = true;
+            } else if (powerGainA > 0.0f) {
+                powerGainA = std::max(0.0f, powerGainA - powerFadeStep);
+            }
+
+            if (vp.bEnabled) {
+                if (powerGainB < 1.0f)
+                    powerGainB = std::min(1.0f, powerGainB + powerFadeStep);
+                layerBNeedsReset = true;
+            } else if (powerGainB > 0.0f) {
+                powerGainB = std::max(0.0f, powerGainB - powerFadeStep);
+            }
+
+            const float pA = powerGainA * powerGainA * (3.0f - 2.0f * powerGainA);
+            const float pB = powerGainB * powerGainB * (3.0f - 2.0f * powerGainB);
+
+            const float curBaseHz = smoothBaseFreq2.process(smoothBaseFreq1.process(targetBaseHz));
+
             float morphedL = 0.0f, morphedR = 0.0f;
 
             if (bothEnabled) {
+                epA.freqHz = clampf(curBaseHz * ratioA, 8.0f, 18000.0f);
+                epB.freqHz = clampf(curBaseHz * ratioB, 8.0f, 18000.0f);
                 epA.extInL = inL; epA.extInR = inR;
                 epB.extInL = inL; epB.extInR = inR;
 
@@ -259,16 +329,16 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
                 layerA.processSample(epA, aL, aR);
                 layerB.processSample(epB, bL, bR);
 
-                const float gainA = fastCos01(mx * 0.25f) * curLevelA;
-                const float gainB = fastSin01(mx * 0.25f) * curLevelB;
+                const float scaledAL = aL * curLevelA * pA;
+                const float scaledAR = aR * curLevelA * pA;
+                const float scaledBL = bL * curLevelB * pB;
+                const float scaledBR = bR * curLevelB * pB;
 
-                const float scaledAL = aL * curLevelA;
-                const float scaledAR = aR * curLevelA;
-                const float scaledBL = bL * curLevelB;
-                const float scaledBR = bR * curLevelB;
+                const float gainA = fastCos01(mx * 0.25f);
+                const float gainB = fastSin01(mx * 0.25f);
 
-                const float blendL = aL * gainA + bL * gainB;
-                const float blendR = aR * gainA + bR * gainB;
+                const float blendL = scaledAL * gainA + scaledBL * gainB;
+                const float blendR = scaledAR * gainA + scaledBR * gainB;
 
                 const float ringL = fastTanh((scaledAL * scaledBL) * 2.4f);
                 const float ringR = fastTanh((scaledAR * scaledBR) * 2.4f);
@@ -344,18 +414,28 @@ void DualMorphVoice::renderBlockAccum(const VoiceRenderParams& vp,
                     morphedL *= mg;
                     morphedR *= mg;
                 }
+
+                const float bothWeight = pA * pB;
+                if (bothWeight < 1.0f) {
+                    const float soloL = scaledAL + scaledBL;
+                    const float soloR = scaledAR + scaledBR;
+                    morphedL = lerpf(soloL, morphedL, bothWeight);
+                    morphedR = lerpf(soloR, morphedR, bothWeight);
+                }
             } else if (runA) {
+                epA.freqHz = clampf(curBaseHz * ratioA, 8.0f, 18000.0f);
                 epA.extInL = inL; epA.extInR = inR;
                 float aL = 0.0f, aR = 0.0f;
                 layerA.processSample(epA, aL, aR);
-                morphedL = aL * curLevelA;
-                morphedR = aR * curLevelA;
+                morphedL = aL * curLevelA * pA;
+                morphedR = aR * curLevelA * pA;
             } else {
+                epB.freqHz = clampf(curBaseHz * ratioB, 8.0f, 18000.0f);
                 epB.extInL = inL; epB.extInR = inR;
                 float bL = 0.0f, bR = 0.0f;
                 layerB.processSample(epB, bL, bR);
-                morphedL = bL * curLevelB;
-                morphedR = bR * curLevelB;
+                morphedL = bL * curLevelB * pB;
+                morphedR = bR * curLevelB * pB;
             }
 
             const float envAmp = envLevel * velModGain;

@@ -238,6 +238,14 @@ private:
     float reorderGain = 1.0f;
     float reorderFadeStep = 1.0f / 288.0f;
 
+    struct FxBypassState {
+        float gain = 1.0f;
+        bool  seeded = false;
+        bool  needsReset = false;
+    };
+    FxBypassState tapeBypass, fltBypass, revBypass;
+    float fxBypassStep = 1.0f / 480.0f;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MonolithAudioProcessor)
 };
 

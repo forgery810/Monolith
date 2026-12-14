@@ -195,6 +195,73 @@ int main() {
         report("Monolith Drone Unison Latch", monoOk && synth.getActiveVoiceMask() == 0x3Fu,
                "peak=" + std::to_string(peak));
 
+        // 3b. Click-free Drone Root changes (Sub-Harm Organ + Harmonic Chord)
+        {
+            synth.reset();
+            SynthControlState rootSt;
+            rootSt.voiceMode = 1;
+            rootSt.droneLatch = true;
+            rootSt.droneRootNote = 36;
+            rootSt.unisonDetuneCents = 22.0f;
+            rootSt.voiceParams.aEnabled = true;
+            rootSt.voiceParams.aAlgo = 2; // Sub-Harm Organ
+            rootSt.voiceParams.aTone = 0.65f;
+            rootSt.voiceParams.aTexture = 0.65f;
+            rootSt.voiceParams.aLevel = 0.85f;
+            rootSt.voiceParams.bEnabled = true;
+            rootSt.voiceParams.bAlgo = 5; // Harmonic Chord
+            rootSt.voiceParams.bPitchSt = 0.0f;
+            rootSt.voiceParams.bTone = 0.65f;
+            rootSt.voiceParams.bTexture = 0.55f;
+            rootSt.voiceParams.bLevel = 0.85f;
+            rootSt.voiceParams.morphX = 0.5f;
+            rootSt.voiceParams.morphY = 0.0f;
+            rootSt.voiceParams.morphMode = 1; // Blend Only
+            rootSt.voiceParams.ampAttackSec = 0.005f;
+
+            constexpr int kSlice = 64;
+            std::vector<float> sL(kSlice), sR(kSlice);
+
+            // Warm up to steady-state envLevel == 1.0
+            for (int b = 0; b < 64; ++b)
+                synth.renderBlock(rootSt, tuning, nullptr, nullptr, sL.data(), sR.data(), kSlice);
+
+            float prevL = sL.back(), prevR = sR.back();
+            float steadyMaxDelta = 0.0f;
+            for (int b = 0; b < 32; ++b) {
+                synth.renderBlock(rootSt, tuning, nullptr, nullptr, sL.data(), sR.data(), kSlice);
+                for (int i = 0; i < kSlice; ++i) {
+                    steadyMaxDelta = std::max({ steadyMaxDelta,
+                        std::abs(sL[static_cast<size_t>(i)] - prevL),
+                        std::abs(sR[static_cast<size_t>(i)] - prevR) });
+                    prevL = sL[static_cast<size_t>(i)];
+                    prevR = sR[static_cast<size_t>(i)];
+                }
+            }
+
+            // Step Drone Root across multiple notes and inspect boundary sample-to-sample jump
+            const std::array<int, 5> notes { 43, 48, 31, 55, 36 };
+            float maxBoundaryDelta = 0.0f;
+            for (int n : notes) {
+                rootSt.droneRootNote = n;
+                synth.renderBlock(rootSt, tuning, nullptr, nullptr, sL.data(), sR.data(), kSlice);
+                const float dBoundary = std::max(std::abs(sL[0] - prevL), std::abs(sR[0] - prevR));
+                maxBoundaryDelta = std::max(maxBoundaryDelta, dBoundary);
+                prevL = sL.back();
+                prevR = sR.back();
+                for (int b = 0; b < 15; ++b) {
+                    synth.renderBlock(rootSt, tuning, nullptr, nullptr, sL.data(), sR.data(), kSlice);
+                    prevL = sL.back();
+                    prevR = sR.back();
+                }
+            }
+
+            const bool clickFree = (steadyMaxDelta > 1.0e-4f) && (maxBoundaryDelta < steadyMaxDelta * 3.0f);
+            report("Click-Free Drone Root Change (Sub-Harm Organ + Harmonic Chord)", clickFree,
+                   "steadyMaxDelta=" + std::to_string(steadyMaxDelta)
+                   + " maxBoundaryDelta=" + std::to_string(maxBoundaryDelta));
+        }
+
         // Free-run external input FX (algo 13..16) with Drone Latch OFF and zero MIDI notes
         synth.reset();
         SynthControlState extSt;
@@ -648,8 +715,9 @@ int main() {
         sc.voiceParams.aEnabled = false;
         sc.voiceParams.bEnabled = false;
         synth.renderBlock(sc, tuning, nullptr, nullptr, l.data(), r.data(), kTestN);
+        // Allow 10 ms click-free power fade-out (~480 samples @ 48 kHz), then verify exact silence
         float maxMute = 0.0f;
-        for (int i = 0; i < kTestN; ++i)
+        for (int i = 1024; i < kTestN; ++i)
             maxMute = std::max({ maxMute, std::abs(l[static_cast<size_t>(i)]), std::abs(r[static_cast<size_t>(i)]) });
         report("Section Bypass (Solo A + Both Off Silence)", soloAOk && maxMute == 0.0f,
                "soloAPeak=" + std::to_string(pA) + " bothOffMax=" + std::to_string(maxMute));

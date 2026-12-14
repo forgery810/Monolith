@@ -46,6 +46,12 @@ void PolyDroneSynth::triggerMonolithChord(int rootNote, float velocity, float de
     }
 }
 
+void PolyDroneSynth::retuneMonolithChord(int rootNote) noexcept {
+    currentDroneNote = std::max(0, std::min(127, rootNote));
+    for (int i = 0; i < kNumVoices; ++i)
+        voices[static_cast<size_t>(i)].setMidiNote(currentDroneNote);
+}
+
 void PolyDroneSynth::releaseMonolithVoices() {
     for (int i = 0; i < kNumVoices; ++i) {
         voices[static_cast<size_t>(i)].noteOff();
@@ -218,8 +224,10 @@ void PolyDroneSynth::renderBlock(const SynthControlState& state,
                     break;
                 }
             }
-            if (!anyHeld || currentDroneNote != state.droneRootNote) {
+            if (!anyHeld) {
                 triggerMonolithChord(state.droneRootNote, 0.88f, state.unisonDetuneCents);
+            } else if (currentDroneNote != state.droneRootNote) {
+                retuneMonolithChord(state.droneRootNote);
             }
         }
         prevDroneLatch = state.droneLatch;

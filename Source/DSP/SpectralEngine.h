@@ -95,6 +95,10 @@ private:
     int hopCounter = 0;
     int waterfallSkipCounter = 0;
     bool wasFrozen = false;
+    bool bypassSeeded = false;
+    bool wetNeedsReset = false;
+    float wetEnableGain = 1.0f;
+    float wetFadeStep = 1.0f / 480.0f;
 
     // Spectral state per channel
     std::array<std::array<float, kNumBins>, 2> prevInPhase {};
