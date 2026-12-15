@@ -10,6 +10,32 @@
 
 ---
 
+## Download & Install (Prebuilt Releases)
+
+Download the latest release archive for your OS from the [**GitHub Releases**](https://github.com/forgery810/Monolith/releases/latest) page and unzip it:
+
+- **Windows (x64)** — `Monolith-*-Windows-x64.zip`
+  - **VST3**: Copy `VST3\Monolith.vst3` and `VST3\Monolith FX.vst3` to `C:\Program Files\Common Files\VST3\`
+  - **CLAP**: Copy `CLAP\Monolith.clap` and `CLAP\Monolith FX.clap` to `C:\Program Files\Common Files\CLAP\`
+  - **Standalone**: Run `Standalone\Monolith.exe`
+- **macOS (Universal: Apple Silicon & Intel)** — `Monolith-*-macOS-Universal.zip`
+  - **AU**: Copy `AU/*.component` to `/Library/Audio/Plug-Ins/Components/`
+  - **VST3**: Copy `VST3/*.vst3` to `/Library/Audio/Plug-Ins/VST3/`
+  - **CLAP**: Copy `CLAP/*.clap` to `/Library/Audio/Plug-Ins/CLAP/`
+  - **Standalone**: Copy `Standalone/Monolith.app` to `/Applications/`
+  - **Gatekeeper Note**: Prebuilt macOS releases are ad-hoc signed. Before scanning in your DAW, clear the quarantine attribute on the unzipped folder (or installed bundles):
+    ```bash
+    xattr -cr /path/to/Monolith-*-macOS-Universal
+    ```
+- **Linux (x64)** — `Monolith-*-Linux-x64.zip`
+  - **VST3**: Copy `VST3/*.vst3` to `~/.vst3/`
+  - **CLAP**: Copy `CLAP/*.clap` to `~/.clap/`
+  - **Standalone**: Run `Standalone/Monolith` (run `chmod +x Standalone/Monolith` if needed)
+
+> **Note**: Both **Monolith** (Instrument) and **Monolith FX** (Audio Effect) are included so you can route live audio through Monolith in any DAW. Rescan plugins in your DAW after copying.
+
+---
+
 ## Architecture & Signal Flow
 
 ```
