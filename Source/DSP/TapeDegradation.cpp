@@ -53,6 +53,8 @@ void TapeDegradation::processBlock(float* left, float* right, int numSamples, co
     const float decMix = clamp01(decAmt * 2.5f);
 
     auto readTape = [&](const std::array<float, kDelayBufSize>& buf, float delaySamples) noexcept -> float {
+        if (!isFiniteBits(delaySamples))
+            delaySamples = 4.0f;
         const float d = clampf(delaySamples, 2.0f, static_cast<float>(kDelayBufSize - 6));
         const float readPos = static_cast<float>(writeIdx) - d;
         const float fl = std::floor(readPos);
@@ -69,8 +71,10 @@ void TapeDegradation::processBlock(float* left, float* right, int numSamples, co
     };
 
     for (int i = 0; i < numSamples; ++i) {
-        bufL[static_cast<size_t>(writeIdx)] = left[i];
-        bufR[static_cast<size_t>(writeIdx)] = right[i];
+        const float safeInL = sanitizeState(left[i], 8.0f);
+        const float safeInR = sanitizeState(right[i], 8.0f);
+        bufL[static_cast<size_t>(writeIdx)] = safeInL;
+        bufR[static_cast<size_t>(writeIdx)] = safeInR;
 
         wowPhaseL += 0.42f * invSr;
         wowPhaseR += 0.435f * invSr;
@@ -81,8 +85,8 @@ void TapeDegradation::processBlock(float* left, float* right, int numSamples, co
         if (flutterPhaseL >= 1.0f) flutterPhaseL -= 1.0f;
         if (flutterPhaseR >= 1.0f) flutterPhaseR -= 1.0f;
 
-        float xL = left[i];
-        float xR = right[i];
+        float xL = safeInL;
+        float xR = safeInR;
         if (wowAmt > 0.002f) {
             const float modL = fastSin01(wowPhaseL) * wowDepth
                              + (fastSin01(flutterPhaseL) + 0.4f * fastSin01(flutterPhaseL * 1.73f)) * fltDepth;
@@ -107,8 +111,8 @@ void TapeDegradation::processBlock(float* left, float* right, int numSamples, co
             const float grit = (rng.nextFloat() < (0.003f * wearAmt)) ? rng.nextBipolar() * 0.14f * wearAmt : 0.0f;
             const float hiss = rng.nextBipolar() * 0.0035f * wearAmt;
             const float lpAlpha = lerpf(0.14f, 0.96f, dropoutEnv);
-            wearLpL = sanitize(wearLpL + lpAlpha * ((xL * dropoutEnv + grit + hiss) - wearLpL));
-            wearLpR = sanitize(wearLpR + lpAlpha * ((xR * dropoutEnv + grit + hiss) - wearLpR));
+            wearLpL = sanitizeState(wearLpL + lpAlpha * ((xL * dropoutEnv + grit + hiss) - wearLpL), 8.0f);
+            wearLpR = sanitizeState(wearLpR + lpAlpha * ((xR * dropoutEnv + grit + hiss) - wearLpR), 8.0f);
             xL = lerpf(xL, wearLpL, wearAmt);
             xR = lerpf(xR, wearLpR, wearAmt);
         }
@@ -122,8 +126,8 @@ void TapeDegradation::processBlock(float* left, float* right, int numSamples, co
             const float satL = (fastTanh(preL * drive + bias) - biasOffset) * invSqrtDrive;
             const float satR = (fastTanh(preR * drive + bias) - biasOffset) * invSqrtDrive;
 
-            deHistL = sanitize(deHistL + 0.65f * (satL - deHistL));
-            deHistR = sanitize(deHistR + 0.65f * (satR - deHistR));
+            deHistL = sanitizeState(deHistL + 0.65f * (satL - deHistL), 8.0f);
+            deHistR = sanitizeState(deHistR + 0.65f * (satR - deHistR), 8.0f);
             xL = lerpf(xL, deHistL, satMix);
             xR = lerpf(xR, deHistR, satMix);
         }
@@ -135,14 +139,14 @@ void TapeDegradation::processBlock(float* left, float* right, int numSamples, co
                 holdL = xL;
                 holdR = xR;
             }
-            decLpL = sanitize(decLpL + 0.55f * (holdL - decLpL));
-            decLpR = sanitize(decLpR + 0.55f * (holdR - decLpR));
+            decLpL = sanitizeState(decLpL + 0.55f * (holdL - decLpL), 8.0f);
+            decLpR = sanitizeState(decLpR + 0.55f * (holdR - decLpR), 8.0f);
             xL = lerpf(xL, decLpL, decMix);
             xR = lerpf(xR, decLpR, decMix);
         }
 
-        left[i]  = sanitize(xL);
-        right[i] = sanitize(xR);
+        left[i]  = sanitizeState(xL, 4.0f);
+        right[i] = sanitizeState(xR, 4.0f);
         writeIdx = (writeIdx + 1) & mask;
     }
 }

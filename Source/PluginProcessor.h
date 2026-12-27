@@ -8,6 +8,7 @@
 #include "DSP/TapeDegradation.h"
 #include "DSP/DualFilterMatrix.h"
 #include "DSP/AbyssalReverb.h"
+#include "DSP/SafetyLimiter.h"
 #include "DSP/Modulators.h"
 #include "DSP/ModulationMatrix.h"
 #include "State/SceneManager.h"
@@ -204,6 +205,7 @@ private:
     dsp::TapeDegradation  tapeDegradation;
     dsp::DualFilterMatrix dualFilter;
     dsp::AbyssalReverb    abyssalReverb;
+    dsp::SafetyLimiter    safetyLimiter;
     dsp::ModulatorBank    modBank;
     dsp::ModulationMatrix modMatrix;
     state::SceneManager   sceneManager;

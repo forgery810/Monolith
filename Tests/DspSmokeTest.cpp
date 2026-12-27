@@ -9,6 +9,7 @@
 #include "../Source/DSP/TapeDegradation.h"
 #include "../Source/DSP/DualFilterMatrix.h"
 #include "../Source/DSP/AbyssalReverb.h"
+#include "../Source/DSP/SafetyLimiter.h"
 #include "../Source/DSP/Modulators.h"
 #include "../Source/DSP/ModulationMatrix.h"
 #include "../Source/State/SceneManager.h"
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 using namespace monolith;
@@ -88,14 +90,14 @@ int main() {
         if (!ok) ++failures;
     };
 
-    // 1. Test all 16 SoundEngine algorithms
+    // 1. Test all 18 SoundEngine algorithms
     {
         SoundEngine eng;
         eng.prepare(kSampleRate, 1);
         constexpr int kN = 16384;
         std::vector<float> outL(kN), outR(kN);
 
-        for (int algo = 0; algo < 16; ++algo) {
+        for (int algo = 0; algo < kNumEngineAlgos; ++algo) {
             eng.reset();
             eng.triggerNote(static_cast<uint32_t>(algo + 1));
             for (int i = 0; i < kN; ++i) {
@@ -114,6 +116,81 @@ int main() {
             const bool ok = checkFiniteAndNonZero(outL.data(), outR.data(), kN, peak, rms);
             report("Engine Algorithm " + std::to_string(algo), ok,
                    "peak=" + std::to_string(peak) + " rms=" + std::to_string(rms));
+        }
+
+        // 1b. Smooth sine characterization for 17 Lab Sine Osc (16) & 18 Heterodyne Drift (17)
+        {
+            eng.reset();
+            eng.triggerNote(101);
+            EngineParams ep;
+            ep.algo = 16; // Lab Sine Osc
+            ep.freqHz = 220.0f;
+            ep.tone = 0.0f;
+            ep.texture = 0.0f;
+            for (int i = 0; i < kN; ++i)
+                eng.processSample(ep, outL[static_cast<size_t>(i)], outR[static_cast<size_t>(i)]);
+
+            float peak = 0.0f, rms = 0.0f;
+            const bool pureFin = checkFiniteAndNonZero(outL.data() + 2048, outR.data() + 2048, kN - 2048, peak, rms);
+            float maxStereoDiff = 0.0f;
+            float maxStep = 0.0f;
+            for (int i = 2049; i < kN; ++i) {
+                maxStereoDiff = std::max(maxStereoDiff, std::abs(outL[static_cast<size_t>(i)] - outR[static_cast<size_t>(i)]));
+                maxStep = std::max(maxStep, std::abs(outL[static_cast<size_t>(i)] - outL[static_cast<size_t>(i - 1)]));
+            }
+            const float crest = rms > 1.0e-6f ? (peak / rms) : 0.0f;
+            const float expectedSineStep = peak * kTwoPi * ep.freqHz / static_cast<float>(kSampleRate);
+            const bool pureOk = pureFin && maxStereoDiff < 1.0e-4f
+                             && crest > 1.36f && crest < 1.48f
+                             && maxStep < expectedSineStep * 1.15f;
+            report("Lab Sine Osc Pure Calibration Sine (Tone=0, Tex=0)", pureOk,
+                   "crest=" + std::to_string(crest) + " maxLRDiff=" + std::to_string(maxStereoDiff)
+                   + " maxStep=" + std::to_string(maxStep));
+
+            // Quadrature & binaural stereo spread when Tone/Texture increase
+            eng.reset();
+            eng.triggerNote(102);
+            ep.tone = 0.55f;
+            ep.texture = 0.75f;
+            for (int i = 0; i < kN; ++i)
+                eng.processSample(ep, outL[static_cast<size_t>(i)], outR[static_cast<size_t>(i)]);
+            double lrDiffSq = 0.0;
+            for (int i = 2048; i < kN; ++i) {
+                const double d = static_cast<double>(outL[static_cast<size_t>(i)]) - outR[static_cast<size_t>(i)];
+                lrDiffSq += d * d;
+            }
+            const float lrDiffRms = static_cast<float>(std::sqrt(lrDiffSq / static_cast<double>(kN - 2048)));
+            const bool quadOk = checkFiniteAndNonZero(outL.data(), outR.data(), kN, peak, rms) && lrDiffRms > 0.15f;
+            report("Lab Sine Osc Quadrature & Tube Warmth", quadOk,
+                   "peak=" + std::to_string(peak) + " lrDiffRms=" + std::to_string(lrDiffRms));
+
+            // Heterodyne Drift smooth sweep & Nyquist safety at high frequency
+            bool hetOk = true;
+            float hetDiffRms = 0.0f;
+            for (float freq : { 110.0f, 4000.0f }) {
+                eng.reset();
+                eng.triggerNote(203);
+                EngineParams hep;
+                hep.algo = 17; // Heterodyne Drift
+                hep.freqHz = freq;
+                hep.tone = 0.75f;
+                hep.texture = 0.85f;
+                for (int i = 0; i < kN; ++i)
+                    eng.processSample(hep, outL[static_cast<size_t>(i)], outR[static_cast<size_t>(i)]);
+                float hp = 0.0f, hr = 0.0f;
+                if (!checkFiniteAndNonZero(outL.data(), outR.data(), kN, hp, hr))
+                    hetOk = false;
+                if (freq < 200.0f) {
+                    double dSq = 0.0;
+                    for (int i = 2048; i < kN; ++i) {
+                        const double d = static_cast<double>(outL[static_cast<size_t>(i)]) - outR[static_cast<size_t>(i)];
+                        dSq += d * d;
+                    }
+                    hetDiffRms = static_cast<float>(std::sqrt(dSq / static_cast<double>(kN - 2048)));
+                }
+            }
+            report("Heterodyne Drift Stereo Vibrato & Nyquist Safety", hetOk && hetDiffRms > 0.05f,
+                   "lrDiffRms=" + std::to_string(hetDiffRms));
         }
     }
 
@@ -281,6 +358,19 @@ int main() {
         const bool extOk = checkFiniteAndNonZero(bufL.data(), bufR.data(), kN, extPeak, extRms);
         report("External Input Free-Run (Algo 13, No MIDI/Latch)", extOk,
                "peak=" + std::to_string(extPeak) + " rms=" + std::to_string(extRms));
+
+        // New synth algorithms 17..18 (indices 16..17) must NOT trigger external-input free-run when idle
+        synth.reset();
+        extSt.voiceParams.aEnabled = true;
+        extSt.voiceParams.aAlgo = 16; // 17 Lab Sine Osc
+        extSt.voiceParams.bEnabled = true;
+        extSt.voiceParams.bAlgo = 17; // 18 Heterodyne Drift
+        synth.renderBlock(extSt, tuning, extInL.data(), extInR.data(), bufL.data(), bufR.data(), kN);
+        float idleMax = 0.0f;
+        for (int i = 0; i < kN; ++i)
+            idleMax = std::max({ idleMax, std::abs(bufL[static_cast<size_t>(i)]), std::abs(bufR[static_cast<size_t>(i)]) });
+        report("Synth Algos 17..18 Stay Silent Without MIDI/Latch", idleMax == 0.0f,
+               "idleMax=" + std::to_string(idleMax));
     }
 
     // 4. Test SpectralEngine (Smear, Shift, Freeze sustain after silence, WaterfallFifo)
@@ -833,6 +923,165 @@ int main() {
         const double lightCpuPct = 100.0 * lightMs / 4000.0;
         report("Lightened 4s Benchmark (Eng A + Flt + Rev)", isFiniteIeee(lightSink) && lightCpuPct < 100.0,
                "elapsedMs=" + std::to_string(lightMs) + " singleCoreCpu=" + std::to_string(lightCpuPct) + "%");
+    }
+
+    // 11. Adversarial Hearing-Safety, NaN/Inf Injection & Worst-Case Feedback Stress Tests
+    {
+        // 11a. SafetyLimiter transparency, brickwall burst clamping, NaN/Inf rejection, DC block, and sustained RMS guard
+        SafetyLimiter lim;
+        lim.prepare(kSampleRate);
+
+        // Transparent on normal -12 dBFS sine
+        constexpr int kNormN = 8192;
+        std::vector<float> l(kNormN), r(kNormN);
+        for (int i = 0; i < kNormN; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+            l[static_cast<size_t>(i)] = 0.25f * std::sin(kTwoPi * 220.0f * t);
+            r[static_cast<size_t>(i)] = 0.25f * std::cos(kTwoPi * 220.0f * t);
+        }
+        lim.processBlock(l.data(), r.data(), kNormN);
+        float normPeak = 0.0f, normRms = 0.0f;
+        const bool normFin = checkFiniteAndNonZero(l.data() + 1024, r.data() + 1024, kNormN - 1024, normPeak, normRms);
+        const bool transOk = normFin && std::abs(normPeak - 0.25f) < 0.015f;
+
+        // Adversarial burst: +30 dB spikes + NaN + Inf + -Inf + DC offset
+        lim.reset();
+        constexpr int kTortureN = static_cast<int>(kSampleRate * 1.5);
+        std::vector<float> tl(kTortureN), tr(kTortureN);
+        auto floatFromBits = [](uint32_t bits) noexcept -> float {
+            float f = 0.0f;
+            std::memcpy(&f, &bits, sizeof(f));
+            return f;
+        };
+        const float qNan = floatFromBits(0x7FC00000u);
+        const float pInf = floatFromBits(0x7F800000u);
+        const float nInf = floatFromBits(0xFF800000u);
+        for (int i = 0; i < kTortureN; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kSampleRate);
+            float v = 10.0f * std::sin(kTwoPi * 440.0f * t) + 4.0f; // +20 dBFS + huge DC
+            if (i == 500)  v = 32.0f;
+            if (i == 1000) v = qNan;
+            if (i == 1001) v = pInf;
+            if (i == 1002) v = nInf;
+            tl[static_cast<size_t>(i)] = v;
+            tr[static_cast<size_t>(i)] = -v;
+        }
+        lim.processBlock(tl.data(), tr.data(), kTortureN);
+
+        bool allFinite = true;
+        float maxPeak = 0.0f;
+        double tailSq = 0.0;
+        double tailDcSum = 0.0;
+        const int tailStart = kTortureN - 16384;
+        for (int i = 0; i < kTortureN; ++i) {
+            if (!isFiniteIeee(tl[static_cast<size_t>(i)]) || !isFiniteIeee(tr[static_cast<size_t>(i)]))
+                allFinite = false;
+            maxPeak = std::max({ maxPeak, std::abs(tl[static_cast<size_t>(i)]), std::abs(tr[static_cast<size_t>(i)]) });
+            if (i >= tailStart) {
+                tailSq += static_cast<double>(tl[static_cast<size_t>(i)]) * tl[static_cast<size_t>(i)]
+                        + static_cast<double>(tr[static_cast<size_t>(i)]) * tr[static_cast<size_t>(i)];
+                tailDcSum += static_cast<double>(tl[static_cast<size_t>(i)]);
+            }
+        }
+        const float tailRms = static_cast<float>(std::sqrt(tailSq / static_cast<double>(16384 * 2)));
+        const float tailDc  = static_cast<float>(std::abs(tailDcSum / 16384.0));
+        const bool limOk = transOk && allFinite
+                        && maxPeak <= SafetyLimiter::kHardCeiling + 1.0e-4f
+                        && tailRms < 0.72f
+                        && tailDc < 0.02f;
+        report("SafetyLimiter Brickwall, NaN/Inf, DC Block & Sustained RMS Guard", limOk,
+               "normPeak=" + std::to_string(normPeak) + " maxPeak=" + std::to_string(maxPeak)
+               + " sustainedRms=" + std::to_string(tailRms) + " dc=" + std::to_string(tailDc));
+
+        // 11b. Worst-case feedback/resonance/tilt/shimmer + mid-stream NaN/Inf injection across full chain
+        MicrotonalTuning tuning;
+        PolyDroneSynth synth;
+        SpectralEngine spectral;
+        TapeDegradation tape;
+        DualFilterMatrix filters;
+        AbyssalReverb reverb;
+        SafetyLimiter fullLim;
+
+        synth.prepare(kSampleRate);
+        spectral.prepare(kSampleRate);
+        tape.prepare(kSampleRate);
+        filters.prepare(kSampleRate);
+        reverb.prepare(kSampleRate);
+        fullLim.prepare(kSampleRate);
+
+        constexpr int kStressN = static_cast<int>(kSampleRate * 2.0);
+        constexpr int kChunk = 64;
+        std::array<float, kChunk> bL {}, bR {};
+
+        SynthControlState sc;
+        sc.voiceMode = 1;
+        sc.droneLatch = true;
+        sc.droneRootNote = 48;
+        sc.unisonDetuneCents = 40.0f;
+        sc.stereoSpread = 1.0f;
+        sc.voiceParams.aEnabled = true;
+        sc.voiceParams.aAlgo = 11; // Scrape FM Metal
+        sc.voiceParams.aTone = 1.0f;
+        sc.voiceParams.aTexture = 1.0f;
+        sc.voiceParams.aLevel = 1.0f;
+        sc.voiceParams.bEnabled = true;
+        sc.voiceParams.bAlgo = 1;  // Saw/Pulse Swarm
+        sc.voiceParams.bTone = 1.0f;
+        sc.voiceParams.bTexture = 1.0f;
+        sc.voiceParams.bLevel = 1.0f;
+        sc.voiceParams.morphX = 0.5f;
+        sc.voiceParams.morphY = 1.0f;
+        sc.voiceParams.morphMode = 2; // Ring Mod
+        sc.voiceParams.ampAttackSec = 0.005f;
+
+        bool chainFinite = true;
+        float chainMaxPeak = 0.0f;
+        int blockIdx = 0;
+        for (int off = 0; off < kStressN; off += kChunk, ++blockIdx) {
+            synth.renderBlock(sc, tuning, nullptr, nullptr, bL.data(), bR.data(), kChunk);
+
+            // Inject NaN & +Inf mid-stream to verify zero hang and zero state latching
+            if (blockIdx == 120) {
+                bL[0] = qNan;
+                bR[0] = pInf;
+                bL[1] = nInf;
+            }
+
+            SpectralParams sp { true, blockIdx > 300 && blockIdx < 600, 1.0f, 12.0f, 1.0f, 1.0f };
+            spectral.processBlock(bL.data(), bR.data(), kChunk, sp, nullptr);
+
+            TapeParams tp { 1.0f, 1.0f, 1.0f, 1.0f };
+            tape.processBlock(bL.data(), bR.data(), kChunk, tp);
+
+            // Rapidly slam cutoff & filter types at max resonance (0.98) and drive (1.0) in Series
+            const float cut1 = (blockIdx & 1) ? 18500.0f : 45.0f;
+            const float cut2 = (blockIdx & 2) ? 9000.0f  : 80.0f;
+            FilterMatrixParams fp { 0, (blockIdx / 150) % 5, cut1, 0.98f, 4, cut2, 0.98f, 1.0f };
+            filters.processBlock(bL.data(), bR.data(), kChunk, fp);
+
+            // Max decay + max +12st shimmer + zero damping
+            ReverbParams rp { 2.0f, 1.0f, 0.0f, 1.0f, 12.0f, 1.0f };
+            reverb.processBlock(bL.data(), bR.data(), kChunk, rp);
+
+            // Max +6 dB master gain -> SafetyLimiter
+            for (int i = 0; i < kChunk; ++i) {
+                bL[static_cast<size_t>(i)] *= 2.0f;
+                bR[static_cast<size_t>(i)] *= 2.0f;
+            }
+            fullLim.processBlock(bL.data(), bR.data(), kChunk);
+
+            for (int i = 0; i < kChunk; ++i) {
+                if (!isFiniteIeee(bL[static_cast<size_t>(i)]) || !isFiniteIeee(bR[static_cast<size_t>(i)]))
+                    chainFinite = false;
+                chainMaxPeak = std::max({ chainMaxPeak,
+                    std::abs(bL[static_cast<size_t>(i)]),
+                    std::abs(bR[static_cast<size_t>(i)]) });
+            }
+        }
+
+        report("Adversarial Full-Chain Stress (Max Res/Sweep/Tilt/Shimmer + NaN/Inf)",
+               chainFinite && chainMaxPeak > 0.05f && chainMaxPeak <= SafetyLimiter::kHardCeiling + 1.0e-4f,
+               "maxPeak=" + std::to_string(chainMaxPeak));
     }
 
     std::cout << "\nTotal failures: " << failures << "\n";

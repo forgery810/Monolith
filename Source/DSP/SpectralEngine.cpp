@@ -7,9 +7,9 @@ namespace monolith::dsp {
 
 namespace {
 inline float wrapPi(float x) noexcept {
-    while (x > kPi)  x -= kTwoPi;
-    while (x < -kPi) x += kTwoPi;
-    return x;
+    if (!isFiniteBits(x))
+        return 0.0f;
+    return x - kTwoPi * std::floor((x + kPi) * kInvTwoPi);
 }
 } // namespace
 
@@ -119,8 +119,8 @@ void SpectralEngine::processBlock(float* left, float* right, int numSamples,
             wetEnableGain = std::max(0.0f, wetEnableGain - wetFadeStep);
         }
 
-        const float inL = left[i];
-        const float inR = right[i];
+        const float inL = sanitizeState(left[i], 8.0f);
+        const float inR = sanitizeState(right[i], 8.0f);
 
         const float dryL = dryDelayRing[0][static_cast<size_t>(ringWriteIdx)];
         const float dryR = dryDelayRing[1][static_cast<size_t>(ringWriteIdx)];
@@ -131,8 +131,8 @@ void SpectralEngine::processBlock(float* left, float* right, int numSamples,
         inRing[0][static_cast<size_t>(ringWriteIdx)] = inL;
         inRing[1][static_cast<size_t>(ringWriteIdx)] = inR;
 
-        const float wetL = outRing[0][static_cast<size_t>(ringWriteIdx)];
-        const float wetR = outRing[1][static_cast<size_t>(ringWriteIdx)];
+        const float wetL = softLimit(sanitizeState(outRing[0][static_cast<size_t>(ringWriteIdx)], 8.0f), 1.8f);
+        const float wetR = softLimit(sanitizeState(outRing[1][static_cast<size_t>(ringWriteIdx)], 8.0f), 1.8f);
         outRing[0][static_cast<size_t>(ringWriteIdx)] = 0.0f;
         outRing[1][static_cast<size_t>(ringWriteIdx)] = 0.0f;
 
@@ -238,10 +238,11 @@ void SpectralEngine::processChannelFrame(int ch, const SpectralParams& params,
     const float nyqSign = (realFftBuf[static_cast<size_t>((kNumBins - 1) * 2)] >= 0.0f) ? 1.0f : -1.0f;
 
     // 1. Analysis + Temporal Smear / Freeze capture
+    constexpr float kMaxBinMag = 3.0f * static_cast<float>(kFftSize);
     for (int k = 0; k < kNumBins; ++k) {
-        const float re = realFftBuf[static_cast<size_t>(k * 2)];
-        const float im = realFftBuf[static_cast<size_t>(k * 2 + 1)];
-        const float mag = std::sqrt(re * re + im * im);
+        const float re = sanitizeFinite(realFftBuf[static_cast<size_t>(k * 2)]);
+        const float im = sanitizeFinite(realFftBuf[static_cast<size_t>(k * 2 + 1)]);
+        const float mag = clampf(std::sqrt(re * re + im * im), 0.0f, kMaxBinMag);
         const float ph  = fastAtan2(im, re);
 
         const float dPhi = wrapPi(ph - prevInPhase[cIdx][static_cast<size_t>(k)] - expectedOmega * static_cast<float>(k));
@@ -300,7 +301,7 @@ void SpectralEngine::processChannelFrame(int ch, const SpectralParams& params,
             }
         }
 
-        finalMag *= tiltTable[static_cast<size_t>(k)];
+        finalMag = clampf(finalMag * tiltTable[static_cast<size_t>(k)], 0.0f, kMaxBinMag);
         outMag[static_cast<size_t>(k)] = finalMag;
 
         float phOut = prevInPhase[cIdx][static_cast<size_t>(k)];
@@ -316,10 +317,10 @@ void SpectralEngine::processChannelFrame(int ch, const SpectralParams& params,
         }
 
         if (k == 0) {
-            realFftBuf[0] = finalMag * dcSign;
+            realFftBuf[0] = finalMag * dcSign * 0.25f;
             realFftBuf[1] = 0.0f;
         } else if (k == kNumBins - 1) {
-            realFftBuf[static_cast<size_t>(k * 2)]     = finalMag * nyqSign;
+            realFftBuf[static_cast<size_t>(k * 2)]     = finalMag * nyqSign * 0.25f;
             realFftBuf[static_cast<size_t>(k * 2 + 1)] = 0.0f;
         } else {
             const float ph01 = phOut * kInvTwoPi;

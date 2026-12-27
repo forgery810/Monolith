@@ -230,9 +230,10 @@ void MonolithAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerBl
     tapeDegradation.prepare(sampleRate);
     dualFilter.prepare(sampleRate);
     abyssalReverb.prepare(sampleRate);
+    safetyLimiter.prepare(sampleRate);
     modBank.prepare(sampleRate);
 
-    setLatencySamples(spectralEngine.getLatencySamples());
+    setLatencySamples(spectralEngine.getLatencySamples() + safetyLimiter.getLatencySamples());
     lastSynthPeak = 0.0f;
 
     activeAudioFxOrder  = fxOrderPacked.load(std::memory_order_acquire);
@@ -310,6 +311,7 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         tapeDegradation.reset();
         dualFilter.reset();
         abyssalReverb.reset();
+        safetyLimiter.reset();
         tapeBypass = FxBypassState{};
         fltBypass  = FxBypassState{};
         revBypass  = FxBypassState{};
@@ -390,8 +392,8 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         float chunkExtPeak = 0.0f;
         for (int s = 0; s < chunk; ++s) {
             const int idx = offset + s;
-            const float l = inPtrL ? (inPtrL[idx] * inGain) : 0.0f;
-            const float r = inPtrR ? (inPtrR[idx] * inGain) : 0.0f;
+            const float l = inPtrL ? dsp::sanitizeState(inPtrL[idx] * inGain, 16.0f) : 0.0f;
+            const float r = inPtrR ? dsp::sanitizeState(inPtrR[idx] * inGain, 16.0f) : 0.0f;
             extL[static_cast<size_t>(s)] = l;
             extR[static_cast<size_t>(s)] = r;
             chunkExtPeak = std::max({ chunkExtPeak, std::abs(l), std::abs(r) });
@@ -586,7 +588,7 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
             }
         }
 
-        // 7. Master gain, click-free reorder fade, soft safety ceiling limiter, and telemetry capture
+        // 7. Master gain, click-free reorder fade, end-of-chain brickwall safety limiter, and telemetry capture
         for (int s = 0; s < chunk; ++s) {
             if (reorderPhase == 1) {
                 reorderGain -= reorderFadeStep;
@@ -604,8 +606,9 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
             }
 
             const float effectiveGain = masterGain * reorderGain;
-            const float l = dsp::sanitizeFinite(dsp::softLimit(chunkOutL[s] * effectiveGain, 0.98f));
-            const float r = dsp::sanitizeFinite(dsp::softLimit(chunkOutR[s] * effectiveGain, 0.98f));
+            float l = chunkOutL[s] * effectiveGain;
+            float r = chunkOutR[s] * effectiveGain;
+            safetyLimiter.processSample(l, r);
             chunkOutL[s] = l;
             chunkOutR[s] = r;
             blockOutPeakL = std::max(blockOutPeakL, std::abs(l));
@@ -686,6 +689,7 @@ std::vector<MonolithAudioProcessor::PresetEntry> MonolithAudioProcessor::getPres
     list.push_back({ "Geiger Fallout", true, 3, {} });
     list.push_back({ "Glass Cathedral", true, 4, {} });
     list.push_back({ "Iron Foundry", true, 5, {} });
+    list.push_back({ "Anechoic Sine Lab", true, 6, {} });
 
     auto userFiles = getUserPresetDirectory().findChildFiles(juce::File::findFiles, false, "*.monolith");
     std::sort(userFiles.begin(), userFiles.end(), [](const juce::File& a, const juce::File& b) {
@@ -771,6 +775,65 @@ void MonolithAudioProcessor::loadFactoryPreset(int factoryId) {
             currentProgramIdx = 3;
             sceneManager.recallScene(3, apvts);
             currentPresetName = "Iron Foundry";
+            break;
+        }
+        case 6: { // Anechoic Sine Lab
+            for (auto* p : getParameters()) {
+                if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p))
+                    rp->setValueNotifyingHost(rp->getDefaultValue());
+            }
+            setParamNat(ParamID::unisonDetune, 12.0f);
+            setParamNat(ParamID::stereoSpread, 0.78f);
+            setParamNat(ParamID::analogDrift, 0.22f);
+            setParamNat(ParamID::aEnabled, 1.0f);
+            setParamNat(ParamID::aAlgo, 16.0f); // 17 Lab Sine Osc
+            setParamNat(ParamID::aPitch, 0.0f);
+            setParamNat(ParamID::aFine, 0.0f);
+            setParamNat(ParamID::aTone, 0.34f);
+            setParamNat(ParamID::aTexture, 0.48f);
+            setParamNat(ParamID::aLevel, 0.88f);
+            setParamNat(ParamID::bEnabled, 1.0f);
+            setParamNat(ParamID::bAlgo, 17.0f); // 18 Heterodyne Drift
+            setParamNat(ParamID::bPitch, 0.0f);
+            setParamNat(ParamID::bFine, 3.0f);
+            setParamNat(ParamID::bTone, 0.52f);
+            setParamNat(ParamID::bTexture, 0.55f);
+            setParamNat(ParamID::bLevel, 0.78f);
+            setParamNat(ParamID::morphX, 0.46f);
+            setParamNat(ParamID::morphY, 0.12f);
+            setParamNat(ParamID::morphMode, 1.0f); // Blend Only
+            setParamNat(ParamID::specSmear, 0.55f);
+            setParamNat(ParamID::specShift, 0.0f);
+            setParamNat(ParamID::specTilt, -0.10f);
+            setParamNat(ParamID::specMix, 0.35f);
+            setParamNat(ParamID::tapeWow, 0.14f);
+            setParamNat(ParamID::tapeWear, 0.0f);
+            setParamNat(ParamID::tapeSat, 0.08f);
+            setParamNat(ParamID::tapeDecimate, 0.0f);
+            setParamNat(ParamID::fltTopology, 0.0f);
+            setParamNat(ParamID::flt1Type, 0.0f);
+            setParamNat(ParamID::flt1Cutoff, 3200.0f);
+            setParamNat(ParamID::flt1Res, 0.15f);
+            setParamNat(ParamID::flt2Type, 0.0f);
+            setParamNat(ParamID::flt2Cutoff, 6800.0f);
+            setParamNat(ParamID::flt2Res, 0.10f);
+            setParamNat(ParamID::fltDrive, 0.05f);
+            setParamNat(ParamID::revSize, 1.45f);
+            setParamNat(ParamID::revDecay, 0.84f);
+            setParamNat(ParamID::revDamp, 0.58f);
+            setParamNat(ParamID::revShimmer, 0.18f);
+            setParamNat(ParamID::revLoopPitch, 5.0f); // +12 st
+            setParamNat(ParamID::revMix, 0.44f);
+            modMatrix.clearAll();
+            modMatrix.addOrUpdateRoute(ModSource::Lfo1, ModTarget::ATexture, 0.20f);
+            modMatrix.addOrUpdateRoute(ModSource::Lfo2, ModTarget::MorphX, 0.18f);
+            modMatrix.addOrUpdateRoute(ModSource::ChaosX, ModTarget::BTone, 0.15f);
+            resetFxOrder();
+            tuning.setPreset(0);
+            lastTuningChoice = 0;
+            sceneManager.initFromApvts(apvts);
+            currentProgramIdx = 0;
+            currentPresetName = "Anechoic Sine Lab";
             break;
         }
         case 0:

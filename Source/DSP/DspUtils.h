@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace monolith::dsp {
 
@@ -11,19 +12,31 @@ inline constexpr float kPi    = 3.14159265358979323846f;
 inline constexpr float kTwoPi = 6.28318530717958647692f;
 inline constexpr float kInvTwoPi = 1.0f / kTwoPi;
 
+// Bit-exact IEEE-754 finite check (safe even under MSVC /fp:fast and -ffast-math)
+inline bool isFiniteBits(float x) noexcept {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
 // Inner-loop pass-through (hardware FTZ/DAZ enabled via ScopedNoDenormals)
 inline float sanitize(float x) noexcept {
     return x;
 }
 
 inline float sanitizeFinite(float x) noexcept {
-    if (!std::isfinite(x))
-        return 0.0f;
-    return x;
+    return isFiniteBits(x) ? x : 0.0f;
 }
 
 inline float clampf(float x, float lo, float hi) noexcept {
     return (x < lo) ? lo : ((x > hi) ? hi : x);
+}
+
+// Safe finite + bounded guard for IIR/delay feedback states (prevents NaN latching & runaway)
+inline float sanitizeState(float x, float maxAbs = 16.0f) noexcept {
+    if (!isFiniteBits(x))
+        return 0.0f;
+    return clampf(x, -maxAbs, maxAbs);
 }
 
 inline float clamp01(float x) noexcept {
@@ -141,8 +154,8 @@ struct DcBlocker {
 
     float process(float x) noexcept {
         const float y = x - x1 + coeff * y1;
-        x1 = x;
-        y1 = sanitize(y);
+        x1 = sanitizeState(x, 32.0f);
+        y1 = sanitizeState(y, 32.0f);
         return y1;
     }
 };

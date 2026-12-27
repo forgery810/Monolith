@@ -15,6 +15,8 @@ inline float wrapPhase(float p) noexcept {
 inline float readDelayHermite(const std::vector<float>& buf, int writeIdx, float delaySamples) noexcept {
     constexpr int mask = SoundEngine::kDelayMask;
     const float maxD = static_cast<float>(SoundEngine::kMaxDelaySamples - 6);
+    if (!isFiniteBits(delaySamples))
+        delaySamples = 4.0f;
     const float d = clampf(delaySamples, 1.0f, maxD);
     const float readPos = static_cast<float>(writeIdx) - d;
     const float fl = std::floor(readPos);
@@ -55,14 +57,14 @@ void SoundEngine::BiquadBp::setBandpass(float freq, float q, float sr) noexcept 
 
 void SoundEngine::BiquadBp::processStereo(float inL, float inR, float& outL, float& outR) noexcept {
     const float yL = b0 * inL + z1L;
-    z1L = sanitize(z2L - a1 * yL);
-    z2L = sanitize(b2 * inL - a2 * yL);
-    outL = yL;
+    z1L = sanitizeState(z2L - a1 * yL, 12.0f);
+    z2L = sanitizeState(b2 * inL - a2 * yL, 12.0f);
+    outL = sanitizeState(yL, 12.0f);
 
     const float yR = b0 * inR + z1R;
-    z1R = sanitize(z2R - a1 * yR);
-    z2R = sanitize(b2 * inR - a2 * yR);
-    outR = yR;
+    z1R = sanitizeState(z2R - a1 * yR, 12.0f);
+    z2R = sanitizeState(b2 * inR - a2 * yR, 12.0f);
+    outR = sanitizeState(yR, 12.0f);
 }
 
 void SoundEngine::ModalResonator::setFreq(float freq, float r, float sr) noexcept {
@@ -76,7 +78,7 @@ void SoundEngine::ModalResonator::setFreq(float freq, float r, float sr) noexcep
 float SoundEngine::ModalResonator::process(float x) noexcept {
     const float y = gain * x + a1 * y1 + a2 * y2;
     y2 = y1;
-    y1 = sanitize(y);
+    y1 = sanitizeState(y, 12.0f);
     return y1;
 }
 
@@ -131,6 +133,19 @@ void SoundEngine::reset() {
     ptPrevSample = 0.0f;
     ptSamplesSinceZc = 0;
     ptDetectedFreq = 110.0f;
+    labBeatPhase = 0.0f;
+    labQuadSmooth = 0.0f;
+    labToneSmooth = 0.5f;
+    labSmoothSeeded = false;
+    hetVibPhaseL = rng.nextFloat();
+    hetVibPhaseR = wrapPhase(hetVibPhaseL + 0.18f + 0.14f * rng.nextFloat());
+    hetWanderPhaseA = rng.nextFloat();
+    hetWanderPhaseB = rng.nextFloat();
+    hetVibRate = 4.6f + 1.1f * rng.nextFloat();
+    hetToneSmooth = 0.5f;
+    hetTexSmooth = 0.5f;
+    hetPullL = hetPullR = 0.0f;
+    hetSmoothSeeded = false;
     toneLpL = toneLpR = 0.0f;
     blockPrepared = false;
     activeAlgo = -1;
@@ -172,6 +187,10 @@ void SoundEngine::resetAlgorithmState(int oldAlgo, int newAlgo) noexcept {
     for (auto& b : bubbles) b = Bubble{};
 
     osLpL = osLpR = 0.0f;
+    labBeatPhase = 0.0f;
+    labSmoothSeeded = false;
+    hetPullL = hetPullR = 0.0f;
+    hetSmoothSeeded = false;
     toneLpL = toneLpR = 0.0f;
     dcL.reset();
     dcR.reset();
@@ -183,6 +202,15 @@ void SoundEngine::triggerNote(uint32_t seedOffset) {
         phasesL[static_cast<size_t>(i)] = rng.nextFloat();
         phasesR[static_cast<size_t>(i)] = wrapPhase(phasesL[static_cast<size_t>(i)] + 0.17f + 0.09f * rng.nextFloat());
     }
+    labBeatPhase = 0.0f;
+    labSmoothSeeded = false;
+    hetVibPhaseL = rng.nextFloat();
+    hetVibPhaseR = wrapPhase(hetVibPhaseL + 0.18f + 0.14f * rng.nextFloat());
+    hetWanderPhaseA = rng.nextFloat();
+    hetWanderPhaseB = rng.nextFloat();
+    hetVibRate = 4.6f + 1.1f * rng.nextFloat();
+    hetPullL = hetPullR = 0.0f;
+    hetSmoothSeeded = false;
     activeAlgo = -1;
     pendingAlgo = -1;
     algoFadePhase = 0;
@@ -344,6 +372,8 @@ void SoundEngine::processSample(const EngineParams& p, float& outL, float& outR)
         case 13: processPitchResonator(p, outL, outR); break;
         case 14: processVocoder(p, outL, outR); break;
         case 15: processFeedbackTank(p, outL, outR); break;
+        case 16: processLabSineOsc(p, outL, outR); break;
+        case 17: processHeterodyneDrift(p, outL, outR); break;
         default: processSawPulseSwarm(p, outL, outR); break;
     }
 
@@ -784,12 +814,12 @@ void SoundEngine::processPitchResonator(const EngineParams& p, float& outL, floa
     wgLpL = sanitize(nextL + 0.35f * (wgLpL - nextL));
     wgLpR = sanitize(nextR + 0.35f * (wgLpR - nextR));
 
-    delayBufL[static_cast<size_t>(delayWriteIdx)] = wgLpL;
-    delayBufR[static_cast<size_t>(delayWriteIdx)] = wgLpR;
+    delayBufL[static_cast<size_t>(delayWriteIdx)] = sanitizeState(wgLpL, 2.0f);
+    delayBufR[static_cast<size_t>(delayWriteIdx)] = sanitizeState(wgLpR, 2.0f);
     delayWriteIdx = (delayWriteIdx + 1) & kDelayMask;
 
-    outL = lerpf(p.extInL, wgLpL, 0.78f);
-    outR = lerpf(p.extInR, wgLpR, 0.78f);
+    outL = lerpf(softLimit(sanitizeState(p.extInL, 8.0f), 2.0f), wgLpL, 0.78f);
+    outR = lerpf(softLimit(sanitizeState(p.extInR, 8.0f), 2.0f), wgLpR, 0.78f);
 }
 
 // 14: Input: 8-Band Spectral Vocoder
@@ -842,12 +872,208 @@ void SoundEngine::processFeedbackTank(const EngineParams& p, float& outL, float&
     wgLpL = sanitize(inTankL + damp * (wgLpL - inTankL));
     wgLpR = sanitize(inTankR + damp * (wgLpR - inTankR));
 
-    delayBufL[static_cast<size_t>(delayWriteIdx)] = wgLpL;
-    delayBufR[static_cast<size_t>(delayWriteIdx)] = wgLpR;
+    delayBufL[static_cast<size_t>(delayWriteIdx)] = sanitizeState(wgLpL, 2.0f);
+    delayBufR[static_cast<size_t>(delayWriteIdx)] = sanitizeState(wgLpR, 2.0f);
     delayWriteIdx = (delayWriteIdx + 1) & kDelayMask;
 
-    outL = lerpf(p.extInL, tapL, 0.7f);
-    outR = lerpf(p.extInR, tapR, 0.7f);
+    outL = lerpf(softLimit(sanitizeState(p.extInL, 8.0f), 2.0f), tapL, 0.7f);
+    outR = lerpf(softLimit(sanitizeState(p.extInR, 8.0f), 2.0f), tapR, 0.7f);
+}
+
+// 16: Lab Sine Osc — Calibration vacuum-tube sine oscillator with Lissajous quadrature drift
+void SoundEngine::processLabSineOsc(const EngineParams& p, float& outL, float& outR) noexcept {
+    const float targetTone = clamp01(p.tone);
+    const float targetTex  = clamp01(p.texture);
+    if (!labSmoothSeeded) {
+        labToneSmooth = targetTone;
+        labQuadSmooth = targetTex;
+        labSmoothSeeded = true;
+    } else {
+        const float smAlpha = clampf(invSr * 90.0f, 0.0005f, 0.05f);
+        labToneSmooth += smAlpha * (targetTone - labToneSmooth);
+        labQuadSmooth += smAlpha * (targetTex  - labQuadSmooth);
+    }
+
+    const float tone = labToneSmooth;
+    const float tex  = labQuadSmooth;
+
+    const float baseDt = clampf(p.freqHz * invSr, 1.0e-5f, 0.44f);
+    phasesL[0] = wrapPhase(phasesL[0] + baseDt);
+
+    // Smooth binaural quadrature drift (0 Hz calibration lock at tex=0, up to ~1.45 Hz at tex=1)
+    const float beatHz = (tex > 0.005f) ? (1.45f * tex * tex) : 0.0f;
+    labBeatPhase = wrapPhase(labBeatPhase + beatHz * invSr);
+
+    const float quadOffset = 0.25f * tex + labBeatPhase;
+    const float phL = phasesL[0];
+    const float phR = wrapPhase(phL + quadOffset);
+
+    auto harmonicFade = [](float dt) noexcept -> float {
+        if (dt >= 0.44f) return 0.0f;
+        if (dt <= 0.34f) return 1.0f;
+        return (0.44f - dt) * 10.0f;
+    };
+
+    const float t2 = tone * tone;
+    const float t3 = t2 * tone;
+    const float w2 = 0.32f * tone * harmonicFade(baseDt * 2.0f);
+    const float w3 = 0.14f * t2   * harmonicFade(baseDt * 3.0f);
+    const float w4 = 0.06f * t3   * harmonicFade(baseDt * 4.0f);
+    const float w5 = 0.025f * t3  * harmonicFade(baseDt * 5.0f);
+
+    auto synthVoice = [&](float ph) noexcept -> float {
+        float s = fastSin01(ph);
+        if (w2 > 1.0e-4f) s += w2 * fastSin01(ph * 2.0f + 0.06f);
+        if (w3 > 1.0e-4f) s += w3 * fastSin01(ph * 3.0f);
+        if (w4 > 1.0e-4f) s += w4 * fastSin01(ph * 4.0f + 0.04f);
+        if (w5 > 1.0e-4f) s += w5 * fastSin01(ph * 5.0f);
+        return s;
+    };
+
+    float sigL = synthVoice(phL);
+    float sigR = synthVoice(phR);
+
+    // Subtle standing-wave flanking pure sines for velvety stereo depth as texture increases
+    const float haloSpreadHz = std::min(0.22f + 0.85f * tex, p.freqHz * 0.10f);
+    const float dtHaloL = clampf((p.freqHz - haloSpreadHz) * invSr, 1.0e-5f, 0.44f);
+    const float dtHaloR = clampf((p.freqHz + haloSpreadHz * 1.09f) * invSr, 1.0e-5f, 0.44f);
+    phasesL[1] = wrapPhase(phasesL[1] + dtHaloL);
+    phasesR[1] = wrapPhase(phasesR[1] + dtHaloR);
+
+    const float haloAmt = 0.26f * tex * tex;
+    if (haloAmt > 1.0e-4f) {
+        const float hL = fastSin01(phasesL[1]);
+        const float hR = fastSin01(phasesR[1]);
+        sigL += haloAmt * (0.82f * hL + 0.18f * hR);
+        sigR += haloAmt * (0.82f * hR + 0.18f * hL);
+    }
+
+    const float norm = 1.0f / (1.0f + 0.52f * (w2 + w3 + w4 + w5) + 0.65f * haloAmt);
+    sigL *= norm;
+    sigR *= norm;
+
+    // Delicate vacuum-tube even-harmonic warmth (100% pristine linear sine at tone=0)
+    if (tone > 1.0e-3f) {
+        const float tubeBlend = 0.65f * tone;
+        const float drive = 1.0f + 0.55f * tone;
+        const float bias = 0.08f * tone;
+        const float biasOff = fastTanh(bias);
+        const float warmL = (fastTanh(sigL * drive + bias) - biasOff) / drive;
+        const float warmR = (fastTanh(sigR * drive + bias) - biasOff) / drive;
+        sigL = lerpf(sigL, warmL * 1.18f, tubeBlend);
+        sigR = lerpf(sigR, warmR * 1.18f, tubeBlend);
+    }
+
+    outL = sigL * 0.68f;
+    outR = sigR * 0.68f;
+}
+
+// 17: Heterodyne Drift — Soviet theremin & beat-frequency analog sine with organic vibrato
+void SoundEngine::processHeterodyneDrift(const EngineParams& p, float& outL, float& outR) noexcept {
+    const float targetTone = clamp01(p.tone);
+    const float targetTex  = clamp01(p.texture);
+    if (!hetSmoothSeeded) {
+        hetToneSmooth = targetTone;
+        hetTexSmooth  = targetTex;
+        hetSmoothSeeded = true;
+    } else {
+        const float smAlpha = clampf(invSr * 90.0f, 0.0005f, 0.05f);
+        hetToneSmooth += smAlpha * (targetTone - hetToneSmooth);
+        hetTexSmooth  += smAlpha * (targetTex  - hetTexSmooth);
+    }
+
+    const float tone = hetToneSmooth;
+    const float tex  = hetTexSmooth;
+
+    // Two slow incommensurate thermal/hand wander oscillators
+    hetWanderPhaseA = wrapPhase(hetWanderPhaseA + 0.19f * invSr);
+    hetWanderPhaseB = wrapPhase(hetWanderPhaseB + 0.47f * invSr);
+    const float wanderA = fastSin01(hetWanderPhaseA);
+    const float wanderB = fastSin01(hetWanderPhaseB);
+    const float wander  = 0.62f * wanderA + 0.38f * wanderB;
+
+    // Expressive stereo theremin vibrato whose depth breathes organically
+    const float vibRateMod = hetVibRate * (0.94f + 0.12f * wanderB);
+    hetVibPhaseL = wrapPhase(hetVibPhaseL + vibRateMod * invSr);
+    hetVibPhaseR = wrapPhase(hetVibPhaseR + vibRateMod * 1.016f * invSr);
+
+    const float vibEnv = 0.58f + 0.42f * wanderA;
+    const float vibDepth = (0.0010f + 0.0155f * tex * tex) * vibEnv;
+    const float wanderDepth = 0.0006f + 0.0052f * tex;
+
+    const float freqL = p.freqHz * (1.0f + fastSin01(hetVibPhaseL) * vibDepth + wander * wanderDepth);
+    const float freqR = p.freqHz * (1.0f + fastSin01(hetVibPhaseR) * vibDepth - wander * wanderDepth * 0.65f
+                                    + 0.0013f * (0.20f + tex));
+
+    const float dtL = clampf(freqL * invSr, 1.0e-5f, 0.44f);
+    const float dtR = clampf(freqR * invSr, 1.0e-5f, 0.44f);
+    phasesL[0] = wrapPhase(phasesL[0] + dtL);
+    phasesR[0] = wrapPhase(phasesR[0] + dtR);
+
+    auto harmonicFade = [](float dt) noexcept -> float {
+        if (dt >= 0.44f) return 0.0f;
+        if (dt <= 0.34f) return 1.0f;
+        return (0.44f - dt) * 10.0f;
+    };
+
+    // Smooth LC heterodyne phase-pulling (self-PM with 1-sample average for anti-aliased velvet warmth)
+    const float pullScaleL = (0.04f + 0.28f * tone) * kInvTwoPi * harmonicFade(dtL * 2.0f);
+    const float pullScaleR = (0.04f + 0.28f * tone) * kInvTwoPi * harmonicFade(dtR * 2.0f);
+    const float fundL = fastSin01(phasesL[0] + pullScaleL * hetPullL);
+    const float fundR = fastSin01(phasesR[0] + pullScaleR * hetPullR);
+    hetPullL = sanitize(0.5f * (hetPullL + fundL));
+    hetPullR = sanitize(0.5f * (hetPullR + fundR));
+
+    // Hollow, singing vocal/theremin harmonic glow (2nd warm + inverted 3rd hollow + airy 5th)
+    const float t2 = tone * tone;
+    const float t3 = t2 * tone;
+    const float w2L = 0.24f * tone * harmonicFade(dtL * 2.0f);
+    const float w3L = 0.16f * t2   * harmonicFade(dtL * 3.0f);
+    const float w5L = 0.045f * t3  * harmonicFade(dtL * 5.0f);
+
+    const float w2R = 0.24f * tone * harmonicFade(dtR * 2.0f);
+    const float w3R = 0.16f * t2   * harmonicFade(dtR * 3.0f);
+    const float w5R = 0.045f * t3  * harmonicFade(dtR * 5.0f);
+
+    float sigL = fundL;
+    if (w2L > 1.0e-4f) sigL += w2L * fastSin01(phasesL[0] * 2.0f + 0.14f);
+    if (w3L > 1.0e-4f) sigL -= w3L * fastSin01(phasesL[0] * 3.0f);
+    if (w5L > 1.0e-4f) sigL += w5L * fastSin01(phasesL[0] * 5.0f);
+
+    float sigR = fundR;
+    if (w2R > 1.0e-4f) sigR += w2R * fastSin01(phasesR[0] * 2.0f + 0.14f);
+    if (w3R > 1.0e-4f) sigR -= w3R * fastSin01(phasesR[0] * 3.0f);
+    if (w5R > 1.0e-4f) sigR += w5R * fastSin01(phasesR[0] * 5.0f);
+
+    // Secondary heterodyne companion sine creating silky acoustic beat-frequency shimmer
+    const float beatOffsetHz = std::min(0.55f + 2.45f * tex * (0.75f + 0.25f * wanderA), p.freqHz * 0.12f);
+    const float dtGhostL = clampf((freqL - beatOffsetHz) * invSr, 1.0e-5f, 0.44f);
+    const float dtGhostR = clampf((freqR + beatOffsetHz * 0.91f) * invSr, 1.0e-5f, 0.44f);
+    phasesL[1] = wrapPhase(phasesL[1] + dtGhostL);
+    phasesR[1] = wrapPhase(phasesR[1] + dtGhostR);
+
+    const float ghostAmt = 0.34f * tex * (0.72f + 0.28f * wanderB);
+    if (ghostAmt > 1.0e-4f) {
+        const float gL = fastSin01(phasesL[1]);
+        const float gR = fastSin01(phasesR[1]);
+        sigL += ghostAmt * (0.78f * gL + 0.22f * gR);
+        sigR += ghostAmt * (0.78f * gR + 0.22f * gL);
+    }
+
+    const float norm = 1.0f / (1.0f + 0.48f * (w2L + w3L + w5L) + 0.60f * ghostAmt);
+    sigL *= norm;
+    sigR *= norm;
+
+    // Pitch-tracking velvet one-pole LP so dark tone stays shadowy sine & bright tone stays silky
+    const float srF = static_cast<float>(sr);
+    const float cutoffHz = clampf(p.freqHz * lerpf(1.65f, 9.0f, t2), 180.0f, srF * 0.42f);
+    const float wc = kTwoPi * cutoffHz * invSr;
+    const float lpAlpha = clampf(wc / (1.0f + wc), 0.01f, 0.88f);
+    toneLpL = sanitize(toneLpL + lpAlpha * (sigL - toneLpL));
+    toneLpR = sanitize(toneLpR + lpAlpha * (sigR - toneLpR));
+
+    outL = toneLpL * 0.74f;
+    outR = toneLpR * 0.74f;
 }
 
 } // namespace monolith::dsp

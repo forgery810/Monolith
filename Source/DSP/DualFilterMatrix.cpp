@@ -62,9 +62,12 @@ void DualFilterMatrix::StereoFilterUnit::processSample(int type, float cutoffHz,
         }
     }
 
+    inL = sanitizeState(inL, 8.0f);
+    inR = sanitizeState(inR, 8.0f);
+
     const int curType = activeType;
-    const float fc = clampf(cutoffHz, 20.0f, static_cast<float>(sr) * 0.44f);
-    const float r  = clampf(res, 0.0f, 0.98f);
+    const float fc = clampf(sanitizeFinite(cutoffHz), 20.0f, static_cast<float>(sr) * 0.44f);
+    const float r  = clampf(sanitizeFinite(res), 0.0f, 0.98f);
 
     if (curType == 4) {
         const float delaySamps = clampf(static_cast<float>(sr) / fc, 3.0f, static_cast<float>(kMaxCombSamples - 6));
@@ -90,12 +93,12 @@ void DualFilterMatrix::StereoFilterUnit::processSample(int type, float cutoffHz,
         const float nextL = fastTanh(inL * 0.7f * preDrive + tapL * fb);
         const float nextR = fastTanh(inR * 0.7f * preDrive + tapR * fb);
 
-        combL[static_cast<size_t>(combIdx)] = sanitize(nextL);
-        combR[static_cast<size_t>(combIdx)] = sanitize(nextR);
+        combL[static_cast<size_t>(combIdx)] = sanitizeState(nextL, 1.5f);
+        combR[static_cast<size_t>(combIdx)] = sanitizeState(nextR, 1.5f);
         combIdx = (combIdx + 1) & kCombMask;
 
-        outL = 0.5f * (inL + nextL);
-        outR = 0.5f * (inR + nextR);
+        outL = softLimit(0.5f * (inL + nextL), 1.8f);
+        outR = softLimit(0.5f * (inR + nextR), 1.8f);
         if (typeFadePhase != 0) {
             const float fg = typeFadeGain * typeFadeGain * (3.0f - 2.0f * typeFadeGain);
             outL *= fg;
@@ -120,16 +123,18 @@ void DualFilterMatrix::StereoFilterUnit::processSample(int type, float cutoffHz,
         const float v1 = a1 * ic1 + a2 * v3;
         const float v2 = ic2 + a2 * ic1 + a3 * v3;
 
-        ic1 = sanitize(fastTanh((2.0f * v1 - ic1) * 0.65f) * (1.0f / 0.65f));
-        ic2 = sanitize(2.0f * v2 - ic2);
+        ic1 = sanitizeState(fastTanh((2.0f * v1 - ic1) * 0.65f) * (1.0f / 0.65f), 2.5f);
+        ic2 = sanitizeState(fastTanh((2.0f * v2 - ic2) * 0.42f) * (1.0f / 0.42f), 3.0f);
 
+        float y = v2;
         switch (curType) {
-            case 0:  return v2;
-            case 1:  return v1 * (1.0f + 0.6f * r);
-            case 2:  return driven - k * v1 - v2;
-            case 3:  return driven - k * v1;
-            default: return v2;
+            case 0:  y = v2; break;
+            case 1:  y = v1 * (1.0f + 0.6f * r); break;
+            case 2:  y = driven - k * v1 - v2; break;
+            case 3:  y = driven - k * v1; break;
+            default: y = v2; break;
         }
+        return softLimit(sanitizeState(y, 8.0f), 2.0f);
     };
 
     outL = runChannel(inL, ic1L, ic2L);

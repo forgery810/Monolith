@@ -240,6 +240,12 @@ inline const char* modTargetParamId(ModTarget t) noexcept {
     return "";
 }
 
+inline constexpr int kNumEngineAlgos = 18;
+
+inline constexpr bool isExternalInputAlgo(int algo) noexcept {
+    return algo >= 12 && algo <= 15;
+}
+
 inline juce::StringArray getEngineAlgoChoices() {
     return {
         "01 Bowed Waveguide",
@@ -257,7 +263,9 @@ inline juce::StringArray getEngineAlgoChoices() {
         "13 In: +36dB Tube",
         "14 In: Pitch Reson",
         "15 In: 8B Vocoder",
-        "16 In: Tape Tank"
+        "16 In: Tape Tank",
+        "17 Lab Sine Osc",
+        "18 Heterodyne Drift"
     };
 }
 

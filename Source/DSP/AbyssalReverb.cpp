@@ -95,6 +95,8 @@ void AbyssalReverb::reset() {
     grainPhase = 0.0f;
     shimmerFbL = 0.0f;
     shimmerFbR = 0.0f;
+    shimmerLpL = 0.0f;
+    shimmerLpR = 0.0f;
 }
 
 void AbyssalReverb::processBlock(float* left, float* right, int numSamples, const ReverbParams& p) noexcept {
@@ -106,6 +108,9 @@ void AbyssalReverb::processBlock(float* left, float* right, int numSamples, cons
     const float grainLen = clampf(0.11f * static_cast<float>(sr), 512.0f, 8192.0f);
     const float grainStep = (1.0f - pitchRatio) / grainLen;
     const float hpfCoeff = clampf(1.0f - (kTwoPi * 24.0f * invSr), 0.90f, 0.999f);
+    // Gentle ~8.5 kHz safety LP on shimmer feedback prevents ultrasonic +12st runaway
+    const float shimmerWc = kTwoPi * 8500.0f * invSr;
+    const float shimmerLpAlpha = clampf(shimmerWc / (1.0f + shimmerWc), 0.05f, 0.85f);
 
     float fbGain = 0.90f;
 
@@ -119,8 +124,8 @@ void AbyssalReverb::processBlock(float* left, float* right, int numSamples, cons
         if ((s & 7) == 0)
             fbGain = lerpf(0.32f, 0.995f, std::sqrt(decayVal));
 
-        const float inL = left[s];
-        const float inR = right[s];
+        const float inL = sanitizeState(left[s], 8.0f);
+        const float inR = sanitizeState(right[s], 8.0f);
         const float dampAlpha = lerpf(0.88f, 0.08f, dampVal);
 
         // 1. Read all 8 modulated FDN delay taps (LUT sine LFO + bitmask wrap)
@@ -168,37 +173,40 @@ void AbyssalReverb::processBlock(float* left, float* right, int numSamples, cons
             loopOutR = readLoopLinear(loopBufR, loopWriteIdx, dA) * wA
                      + readLoopLinear(loopBufR, loopWriteIdx, dB) * wB;
         }
-        shimmerFbL = sanitize(loopOutL);
-        shimmerFbR = sanitize(loopOutR);
+        shimmerLpL = sanitizeState(shimmerLpL + shimmerLpAlpha * (loopOutL - shimmerLpL), 2.0f);
+        shimmerLpR = sanitizeState(shimmerLpR + shimmerLpAlpha * (loopOutR - shimmerLpR), 2.0f);
+        shimmerFbL = shimmerLpL;
+        shimmerFbR = shimmerLpR;
         loopWriteIdx = (loopWriteIdx + 1) & loopMask;
 
         // 4. Orthogonal 8x8 Hadamard scattering + damping + DC cleanup + soft limiter
         hadamard8(taps);
 
-        const float injectL = inL * 0.52f + loopOutL * shimmerVal * 0.72f;
-        const float injectR = inR * 0.52f + loopOutR * shimmerVal * 0.72f;
+        const float injectL = inL * 0.52f + shimmerLpL * shimmerVal * 0.65f;
+        const float injectR = inR * 0.52f + shimmerLpR * shimmerVal * 0.65f;
 
         for (int i = 0; i < kNumLines; ++i) {
             const float inject = (i & 1) ? injectR : injectL;
             const float raw = taps[static_cast<size_t>(i)] * fbGain + inject;
 
-            lpfState[static_cast<size_t>(i)] += dampAlpha * (raw - lpfState[static_cast<size_t>(i)]);
+            lpfState[static_cast<size_t>(i)] = sanitizeState(
+                lpfState[static_cast<size_t>(i)] + dampAlpha * (raw - lpfState[static_cast<size_t>(i)]), 4.0f);
             const float lp = lpfState[static_cast<size_t>(i)];
 
             const float hp = lp - hpfPrevIn[static_cast<size_t>(i)] + hpfCoeff * hpfState[static_cast<size_t>(i)];
             hpfPrevIn[static_cast<size_t>(i)] = lp;
-            hpfState[static_cast<size_t>(i)]  = sanitize(hp);
+            hpfState[static_cast<size_t>(i)]  = sanitizeState(hp, 4.0f);
 
-            const float limited = softLimit(hpfState[static_cast<size_t>(i)], 2.2f);
-            delayLines[static_cast<size_t>(i)][static_cast<size_t>(writeIdx[static_cast<size_t>(i)])] = sanitize(limited);
+            const float limited = softLimit(hpfState[static_cast<size_t>(i)], 1.35f);
+            delayLines[static_cast<size_t>(i)][static_cast<size_t>(writeIdx[static_cast<size_t>(i)])] = sanitizeState(limited, 1.4f);
             writeIdx[static_cast<size_t>(i)] = (writeIdx[static_cast<size_t>(i)] + 1) & lineMask;
         }
 
-        const float tailL = wetFdnL + loopOutL * shimmerVal * 0.55f;
-        const float tailR = wetFdnR + loopOutR * shimmerVal * 0.55f;
+        const float tailL = softLimit(wetFdnL + shimmerLpL * shimmerVal * 0.50f, 1.45f);
+        const float tailR = softLimit(wetFdnR + shimmerLpR * shimmerVal * 0.50f, 1.45f);
 
-        left[s]  = sanitize(lerpf(inL, tailL, mixVal));
-        right[s] = sanitize(lerpf(inR, tailR, mixVal));
+        left[s]  = sanitizeState(lerpf(inL, tailL, mixVal), 4.0f);
+        right[s] = sanitizeState(lerpf(inR, tailR, mixVal), 4.0f);
     }
 }
 

@@ -7,7 +7,7 @@
 namespace monolith::dsp {
 
 struct EngineParams {
-    int   algo     = 0;     // 0..15
+    int   algo     = 0;     // 0..17
     float freqHz   = 110.0f;
     float tone     = 0.5f;  // 0..1
     float texture  = 0.5f;  // 0..1
@@ -68,6 +68,9 @@ private:
     void processPitchResonator(const EngineParams& p, float& outL, float& outR) noexcept;
     void processVocoder(const EngineParams& p, float& outL, float& outR) noexcept;
     void processFeedbackTank(const EngineParams& p, float& outL, float& outR) noexcept;
+
+    void processLabSineOsc(const EngineParams& p, float& outL, float& outR) noexcept;
+    void processHeterodyneDrift(const EngineParams& p, float& outL, float& outR) noexcept;
 
     void resetAlgorithmState(int oldAlgo, int newAlgo) noexcept;
     void prepareBlockForAlgo(const EngineParams& p, int algo) noexcept;
@@ -145,6 +148,23 @@ private:
     float cachedBowDelayR = 402.0f;
     OnePoleSmooth smoothBowDelayL, smoothBowDelayR;
     bool bowDelaySeeded = false;
+
+    // Lab Sine Osc (16) & Heterodyne Drift (17) state
+    float labBeatPhase = 0.0f;
+    float labQuadSmooth = 0.0f;
+    float labToneSmooth = 0.5f;
+    bool  labSmoothSeeded = false;
+
+    float hetVibPhaseL = 0.0f;
+    float hetVibPhaseR = 0.25f;
+    float hetWanderPhaseA = 0.0f;
+    float hetWanderPhaseB = 0.37f;
+    float hetVibRate = 5.1f;
+    float hetToneSmooth = 0.5f;
+    float hetTexSmooth = 0.5f;
+    float hetPullL = 0.0f;
+    float hetPullR = 0.0f;
+    bool  hetSmoothSeeded = false;
 
     // Output tone / DC cleanup
     float toneLpL = 0.0f, toneLpR = 0.0f;

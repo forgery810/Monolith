@@ -18,15 +18,15 @@ void DualMorphVoice::XConvBand::processBand(float inL, float inR, float& bpL, fl
     const float v3L = inL - ic2L;
     const float v1L = a1 * ic1L + a2 * v3L;
     const float v2L = ic2L + a2 * ic1L + a3 * v3L;
-    ic1L = sanitize(2.0f * v1L - ic1L);
-    ic2L = sanitize(2.0f * v2L - ic2L);
+    ic1L = sanitizeState(2.0f * v1L - ic1L, 6.0f);
+    ic2L = sanitizeState(2.0f * v2L - ic2L, 6.0f);
     bpL = v1L;
 
     const float v3R = inR - ic2R;
     const float v1R = a1 * ic1R + a2 * v3R;
     const float v2R = ic2R + a2 * ic1R + a3 * v3R;
-    ic1R = sanitize(2.0f * v1R - ic1R);
-    ic2R = sanitize(2.0f * v2R - ic2R);
+    ic1R = sanitizeState(2.0f * v1R - ic1R, 6.0f);
+    ic2R = sanitizeState(2.0f * v2R - ic2R, 6.0f);
     bpR = v1R;
 }
 

@@ -46,6 +46,8 @@ private:
     float grainPhase = 0.0f;
     float shimmerFbL = 0.0f;
     float shimmerFbR = 0.0f;
+    float shimmerLpL = 0.0f;
+    float shimmerLpR = 0.0f;
 
     OnePoleSmooth smoothSize, smoothDecay, smoothDamp, smoothShimmer, smoothMix;
 };

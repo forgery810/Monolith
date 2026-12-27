@@ -1,4 +1,5 @@
 #include "PolyDroneSynth.h"
+#include "../Parameters.h"
 
 #include <algorithm>
 
@@ -263,8 +264,8 @@ void PolyDroneSynth::renderBlock(const SynthControlState& state,
 
     // Free-run external stereo FX processing for algorithms 13..16 (indices 12..15)
     // when no MIDI/drone synth voices are active so live audio passes through immediately.
-    const bool aIsExt = vp.aEnabled && (vp.aAlgo >= 12);
-    const bool bIsExt = vp.bEnabled && (vp.bAlgo >= 12);
+    const bool aIsExt = vp.aEnabled && isExternalInputAlgo(vp.aAlgo);
+    const bool bIsExt = vp.bEnabled && isExternalInputAlgo(vp.bAlgo);
     if (!anySynthVoiceActive && (aIsExt || bIsExt) && extInL != nullptr) {
         if (!extFxVoice.isHeld())
             extFxVoice.noteOn(state.droneRootNote, 1.0f, 1, 0.0f, 0.5f);

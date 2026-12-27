@@ -43,8 +43,8 @@ External Stereo In (+24dB Input Gain)
         │
         ▼
 [ Dual-Engine Cross-Morphing Core ] (6 Voices: Poly 6V or Monolith Drone Unison)
-   ├─ Layer A (16 Sound Algorithms) ──┐
-   ├─ Layer B (16 Sound Algorithms) ──┼──► Morph X/Y Core (Blend / Ring Mod / 4-Band Spectral X-Conv)
+   ├─ Layer A (18 Sound Algorithms) ──┐
+   ├─ Layer B (18 Sound Algorithms) ──┼──► Morph X/Y Core (Blend / Ring Mod / 4-Band Spectral X-Conv)
    └─ Microtonal Tuning (.scl/.kbm) ──┘
         │
         ▼
@@ -60,14 +60,14 @@ External Stereo In (+24dB Input Gain)
 [ Abyssal FDN Reverb & Micro-Looper ] (8-ch Orthogonal Hadamard FDN + Dual-Head Granular Pitch Looper)
         │
         ▼
-Master Output + Soft Safety Limiter ──► Lissajous Phase Scope & Peak Telemetry
+Master Output + Lookahead Brickwall Safety Limiter (-1 dBFS, DC Block, RMS Guard) ──► Lissajous Phase Scope & Peak Telemetry
 ```
 
 ---
 
 ## Key Features
 
-### 1. 16 Original Stereo Sound Algorithms (Layer A & Layer B)
+### 1. 18 Original Stereo Sound Algorithms (Layer A & Layer B)
 - **Harmonic / Tonal**:
   1. `01 Bowed Waveguide` — Nonlinear rosin-friction stereo waveguide with metallic cross-coupling
   2. `02 Saw/Pulse Swarm` — 8-voice detuned PolyBLEP saw/pulse swarm with stereo panning
@@ -87,6 +87,9 @@ Master Output + Soft Safety Limiter ──► Lissajous Phase Scope & Peak Telem
   14. `14 In: Pitch Reson` — Real-time zero-crossing pitch tracker driving a stereo waveguide resonator
   15. `15 In: 8B Vocoder` — 8-band stereo analysis/synthesis spectral vocoder
   16. `16 In: Tape Tank` — Cross-coupled stereo delay tank with magnetic feedback saturation
+- **Smooth / Calibration Sine**:
+  17. `17 Lab Sine Osc` — Cold War acoustic-lab calibration sine oscillator with warm vacuum-tube harmonic bloom & binaural Lissajous quadrature drift
+  18. `18 Heterodyne Drift` — Soviet theremin & beat-frequency analog sine voice with hollow vocal harmonics, organic breathing vibrato & stereo heterodyne shimmer
 
 ### 2. Polyphonic & Microtonal Tuning Engine
 - **Poly 6V** with oldest-voice stealing, sustain pedal (`CC64`), and MPE (`Pitch Bend`, `Channel/Poly Pressure`, `CC74 Slide`).
@@ -100,7 +103,7 @@ Master Output + Soft Safety Limiter ──► Lissajous Phase Scope & Peak Telem
 - **Drag & Right-Click Assignment**: Drag any modulator badge (`L1`, `L2`, `CX`, `CY`, `CZ`, `TR`, `EV`, `MP`) onto any knob or the X/Y pad, right-click any knob to assign/adjust/clear routes, or open the **MATRIX** overlay drawer. Every modulated knob displays animated bipolar range rings (`-100%` dashed grey to `+100%` solid white).
 
 ### 4. Preset Browser, Morphable Scenes I–IV, Undo/Redo & Panic
-- **Compact Preset Browser**: Step through 6 built-in factory patches (`Lab-09 Default`, `Init Clean`, `Submerged Hydrophone`, `Geiger Fallout`, `Glass Cathedral`, `Iron Foundry`) and user `.monolith` presets (`%APPDATA%\Forgery\Monolith\Presets` on Windows, `~/Library/Application Support/Forgery/Monolith/Presets` on macOS) with `<` / `>`, `SAVE`, and `INIT`. Presets store all parameters, all 4 scenes, modulation routes, FX chain order, theme, and loaded `.scl`/`.kbm` tuning.
+- **Compact Preset Browser**: Step through 7 built-in factory patches (`Lab-09 Default`, `Init Clean`, `Submerged Hydrophone`, `Geiger Fallout`, `Glass Cathedral`, `Iron Foundry`, `Anechoic Sine Lab`) and user `.monolith` presets (`%APPDATA%\Forgery\Monolith\Presets` on Windows, `~/Library/Application Support/Forgery/Monolith/Presets` on macOS) with `<` / `>`, `SAVE`, and `INIT`. Presets store all parameters, all 4 scenes, modulation routes, FX chain order, theme, and loaded `.scl`/`.kbm` tuning.
 - **4 Morphable Performance Scenes (`I–IV`)**: Pre-loaded with `HYDROPHONE`, `RADIATION`, `GLASS MONOLITH`, and `IRON CATHEDRAL`. Arm **CAPTURE** (or right-click any scene button) to store your current state into a slot, right-click a scene button to **Rename** it inline, and sweep smoothly across all 4 states using the **Scene Morph** slider (with click-free generator, morph-mode, and filter transitions).
 - **Undo / Redo & Panic**: Header `UNDO` / `REDO` buttons (`Ctrl+Z` / `Ctrl+Y`) track parameter edits, scene recalls, and preset loads; **PANIC** immediately kills all active voices, clears reverb/spectral/delay tails, and disarms `DRONE LATCH` and `SPECTRAL FREEZE`.
 
