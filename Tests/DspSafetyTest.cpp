@@ -879,6 +879,7 @@ void testKnobClickAndGlitchTransitions() {
         // Apply transitions over 40 blocks and track worst single-sample jump & peak
         float transMaxDelta = 0.0f;
         float transMaxPeak = 0.0f;
+        int worstStep = -1, worstSample = -1;
         bool allFinite = true;
         for (int step = 0; step < 40; ++step, ++blkIdx) {
             applyStep(proc, step);
@@ -890,12 +891,19 @@ void testKnobClickAndGlitchTransitions() {
                 if (!isFiniteIeee(rL[i]) || !isFiniteIeee(rR[i]))
                     allFinite = false;
                 const float d = std::max(std::fabs(rL[i] - prevL), std::fabs(rR[i] - prevR));
-                transMaxDelta = std::max(transMaxDelta, d);
+                if (d > transMaxDelta) {
+                    transMaxDelta = d;
+                    worstStep = step;
+                    worstSample = i;
+                }
                 transMaxPeak = std::max({ transMaxPeak, std::fabs(rL[i]), std::fabs(rR[i]) });
                 prevL = rL[i];
                 prevR = rR[i];
             }
         }
+
+        std::printf("    [GLITCH] %-38s steady=%.4f trans=%.4f (step=%d[%d]) peak=%.4f\n",
+                    testName, steadyMaxDelta, transMaxDelta, worstStep, worstSample, transMaxPeak);
 
         CHECK(allFinite, "Glitch test '%s' produced non-finite output", testName);
         CHECK(transMaxPeak <= SafetyLimiter::kCeiling + 1.0e-4f,

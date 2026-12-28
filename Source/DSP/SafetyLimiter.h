@@ -150,11 +150,17 @@ public:
         outL *= rmsGainEnv;
         outR *= rmsGainEnv;
 
-        // 6. Final transparent soft-ceiling & absolute bit-exact finite brickwall clamp
-        if (std::abs(outL) > kCeiling)
-            outL = softLimit(outL, kHardCeiling);
-        if (std::abs(outR) > kCeiling)
-            outR = softLimit(outR, kHardCeiling);
+        // 6. Final C1-continuous soft-knee ceiling above kCeiling & bit-exact finite brickwall clamp
+        auto softClipAboveCeiling = [](float x) noexcept -> float {
+            const float ax = std::abs(x);
+            if (ax <= kCeiling)
+                return x;
+            constexpr float head = kHardCeiling - kCeiling;
+            const float shaped = kCeiling + head * fastTanh((ax - kCeiling) / head);
+            return (x >= 0.0f) ? shaped : -shaped;
+        };
+        outL = softClipAboveCeiling(outL);
+        outR = softClipAboveCeiling(outR);
 
         left  = sanitizeState(outL, kHardCeiling);
         right = sanitizeState(outR, kHardCeiling);
