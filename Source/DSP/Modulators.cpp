@@ -7,14 +7,20 @@ namespace monolith::dsp {
 
 float ModulatorBank::LfoState::tick(float rateHz, int shape, float dtSec, FastRng& rng) noexcept {
     const float rate = clampf(rateHz, 0.0005f, 40.0f);
-    phase += rate * dtSec;
-    while (phase >= 1.0f) {
-        phase -= 1.0f;
-        r0 = r1;
-        r1 = r2;
-        r2 = r3;
-        r3 = rng.nextBipolar();
-        shVal = r2;
+    const float safeDt = clampf(dtSec, 0.0f, 0.5f);
+    if (!isFiniteBits(phase))
+        phase = 0.0f;
+    phase += rate * safeDt;
+    if (phase >= 1.0f) {
+        const int wraps = std::min(16, static_cast<int>(std::floor(phase)));
+        phase = wrapPhase01(phase);
+        for (int w = 0; w < wraps; ++w) {
+            r0 = r1;
+            r1 = r2;
+            r2 = r3;
+            r3 = rng.nextBipolar();
+            shVal = r2;
+        }
     }
 
     switch (shape) {
@@ -34,7 +40,7 @@ float ModulatorBank::LfoState::tick(float rateHz, int shape, float dtSec, FastRn
 }
 
 void ModulatorBank::prepare(double sampleRate) {
-    sr = std::max(8000.0, sampleRate);
+    sr = isFiniteDouble(sampleRate) ? std::max(8000.0, sampleRate) : 48000.0;
     rng.seed(0x4D4F4453u);
     reset();
 }
@@ -115,7 +121,7 @@ void ModulatorBank::process(const ModulatorParams& p, int numSamples,
             cz += (h / 6.0) * (k1z + 2.0 * k2z + 2.0 * k3z + k4z);
         }
 
-        if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz) || std::abs(cx) > 80.0) {
+        if (!isFiniteDouble(cx) || !isFiniteDouble(cy) || !isFiniteDouble(cz) || std::abs(cx) > 80.0) {
             cx = 1.1; cy = -0.8; cz = 22.0;
         }
         vChaosX = clampf(static_cast<float>(cx / 19.0), -1.0f, 1.0f);
@@ -145,7 +151,7 @@ void ModulatorBank::process(const ModulatorParams& p, int numSamples,
             rz += (h / 6.0) * (k1z + 2.0 * k2z + 2.0 * k3z + k4z);
         }
 
-        if (!std::isfinite(rx) || !std::isfinite(ry) || !std::isfinite(rz) || std::abs(rx) > 60.0) {
+        if (!isFiniteDouble(rx) || !isFiniteDouble(ry) || !isFiniteDouble(rz) || std::abs(rx) > 60.0) {
             rx = 0.5; ry = 0.5; rz = 0.5;
         }
         vChaosX = clampf(static_cast<float>(rx / 11.5), -1.0f, 1.0f);
@@ -154,34 +160,41 @@ void ModulatorBank::process(const ModulatorParams& p, int numSamples,
     }
 
     // 4. Turing-Style 16-Bit Shift Register
-    turingPhase += clampf(p.turingRate, 0.02f, 40.0f) * dtSec;
-    while (turingPhase >= 1.0f) {
-        turingPhase -= 1.0f;
-        uint16_t bit = turingReg & 1u;
+    if (!isFiniteBits(turingPhase))
+        turingPhase = 0.0f;
+    turingPhase += clampf(p.turingRate, 0.02f, 40.0f) * clampf(dtSec, 0.0f, 0.5f);
+    if (turingPhase >= 1.0f) {
+        const int wraps = std::min(16, static_cast<int>(std::floor(turingPhase)));
+        turingPhase = wrapPhase01(turingPhase);
         const float probChange = (1.0f - clamp01(p.turingLock)) * 0.5f;
-        if (rng.nextFloat() < probChange)
-            bit ^= 1u;
-        turingReg = static_cast<uint16_t>((turingReg >> 1) | (bit << 15));
-        if (turingReg == 0)
-            turingReg = 0x8001u;
-        // Convert top 8 bits into bipolar [-1, +1] voltage
-        const uint32_t byteVal = (turingReg >> 8) & 0xFFu;
-        turingRaw = (static_cast<float>(byteVal) / 127.5f) - 1.0f;
+        for (int w = 0; w < wraps; ++w) {
+            uint16_t bit = turingReg & 1u;
+            if (rng.nextFloat() < probChange)
+                bit ^= 1u;
+            turingReg = static_cast<uint16_t>((turingReg >> 1) | (bit << 15));
+            if (turingReg == 0)
+                turingReg = 0x8001u;
+            const uint32_t byteVal = (turingReg >> 8) & 0xFFu;
+            turingRaw = (static_cast<float>(byteVal) / 127.5f) - 1.0f;
+        }
     }
 
-    const float slewMs = lerpf(1.0f, 260.0f, clamp01(p.turingSlew) * clamp01(p.turingSlew));
-    const float slewAlpha = 1.0f - std::exp(-dtSec / (0.001f * slewMs));
-    turingSmoothed += slewAlpha * (turingRaw - turingSmoothed);
+    const float slew = clamp01(p.turingSlew);
+    const float slewMs = lerpf(1.0f, 260.0f, slew * slew);
+    const float slewAlpha = clamp01(1.0f - std::exp(-dtSec / (0.001f * slewMs)));
+    turingSmoothed = clampf(sanitizeFinite(turingSmoothed) + slewAlpha * (turingRaw - sanitizeFinite(turingSmoothed)), -1.0f, 1.0f);
 
     // 5. Stereo Envelope Follower
     const float peakIn = clamp01(p.envSource == 1 ? extPeak : synthPeak);
-    const float envTime = peakIn > envState ? std::max(0.001f, p.envAttack) : std::max(0.01f, p.envRelease);
-    const float envAlpha = 1.0f - std::exp(-dtSec / envTime);
-    envState += envAlpha * (peakIn - envState);
+    const float safeAtk = clampf(p.envAttack, 0.001f, 2.0f);
+    const float safeRel = clampf(p.envRelease, 0.01f, 10.0f);
+    const float envTime = peakIn > envState ? safeAtk : safeRel;
+    const float envAlpha = clamp01(1.0f - std::exp(-dtSec / envTime));
+    envState = clamp01(sanitizeFinite(envState) + envAlpha * (peakIn - sanitizeFinite(envState)));
 
     // 6. MIDI MPE / Aftertouch
-    const float midiAlpha = 1.0f - std::exp(-dtSec / 0.015f);
-    midiSmoothed += midiAlpha * (midiTarget - midiSmoothed);
+    const float midiAlpha = clamp01(1.0f - std::exp(-dtSec / 0.015f));
+    midiSmoothed = clamp01(sanitizeFinite(midiSmoothed) + midiAlpha * (clamp01(midiTarget) - sanitizeFinite(midiSmoothed)));
 
     currentValues[static_cast<size_t>(ModSource::Lfo1)]          = vLfo1;
     currentValues[static_cast<size_t>(ModSource::Lfo2)]          = vLfo2;

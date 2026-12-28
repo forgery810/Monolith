@@ -5,7 +5,7 @@ if(CMAKE_HOST_APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "macOS architectures (Universal Binary)")
 endif()
 
-project(Monolith VERSION 1.1.0 LANGUAGES C CXX)
+project(Monolith VERSION 1.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -220,3 +220,42 @@ target_link_libraries(Monolith_DspSmokeTest
 )
 
 juce_generate_juce_header(Monolith_DspSmokeTest)
+
+# Adversarial Hearing/Speaker Safety, Spike & Glitch Verification Console Executable
+juce_add_console_app(Monolith_DspSafetyTest
+    PRODUCT_NAME "Monolith_DspSafetyTest"
+)
+
+target_sources(Monolith_DspSafetyTest PRIVATE
+    Tests/DspSafetyTest.cpp
+    ${MONOLITH_PLUGIN_SOURCES}
+)
+
+target_include_directories(Monolith_DspSafetyTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/Source
+)
+
+target_compile_definitions(Monolith_DspSafetyTest PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    JucePlugin_IsSynth=1
+    JucePlugin_Name="Monolith"
+    NOMINMAX
+)
+
+target_compile_options(Monolith_DspSafetyTest PRIVATE
+    ${MONOLITH_RELEASE_OPT_FLAGS}
+)
+
+target_link_libraries(Monolith_DspSafetyTest
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)
+
+juce_generate_juce_header(Monolith_DspSafetyTest)

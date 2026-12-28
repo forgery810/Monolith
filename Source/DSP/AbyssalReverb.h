@@ -18,7 +18,7 @@ struct ReverbParams {
 class AbyssalReverb {
 public:
     static constexpr int kNumLines       = 8;
-    static constexpr int kMaxLineSamples = 16384;
+    static constexpr int kMaxLineSamples = 65536;
     static constexpr int kLoopBufSamples = 32768;
 
     void prepare(double sampleRate);
@@ -50,6 +50,7 @@ private:
     float shimmerLpR = 0.0f;
 
     OnePoleSmooth smoothSize, smoothDecay, smoothDamp, smoothShimmer, smoothMix;
+    bool smoothersSeeded = false;
 };
 
 } // namespace monolith::dsp

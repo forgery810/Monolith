@@ -195,10 +195,13 @@ float MonolithAudioProcessor::getNorm(const ParamHandle& h) const noexcept {
     if (sceneOverrideActive.load(std::memory_order_acquire) &&
         h.sceneIndex >= 0 &&
         h.sceneIndex < static_cast<int>(sceneMorphedNorms.size())) {
-        return sceneMorphedNorms[static_cast<size_t>(h.sceneIndex)];
+        return dsp::clamp01(sceneMorphedNorms[static_cast<size_t>(h.sceneIndex)]);
     }
     if (h.param && h.rawPtr) {
-        return h.param->convertTo0to1(h.rawPtr->load(std::memory_order_relaxed));
+        const float raw = h.rawPtr->load(std::memory_order_relaxed);
+        if (!dsp::isFiniteBits(raw))
+            return dsp::clamp01(h.param->getDefaultValue());
+        return dsp::clamp01(h.param->convertTo0to1(raw));
     }
     return 0.0f;
 }
@@ -208,9 +211,19 @@ float MonolithAudioProcessor::getNatural(const ParamHandle& h) const noexcept {
         h.sceneIndex >= 0 &&
         h.sceneIndex < static_cast<int>(sceneMorphedNorms.size()) &&
         h.param) {
-        return h.param->convertFrom0to1(sceneMorphedNorms[static_cast<size_t>(h.sceneIndex)]);
+        return h.param->convertFrom0to1(dsp::clamp01(sceneMorphedNorms[static_cast<size_t>(h.sceneIndex)]));
     }
-    return h.rawPtr ? h.rawPtr->load(std::memory_order_relaxed) : 0.0f;
+    if (h.rawPtr) {
+        const float raw = h.rawPtr->load(std::memory_order_relaxed);
+        if (h.param) {
+            if (!dsp::isFiniteBits(raw))
+                return h.param->convertFrom0to1(dsp::clamp01(h.param->getDefaultValue()));
+            const auto& rng = h.param->getNormalisableRange();
+            return dsp::clampf(raw, rng.start, rng.end);
+        }
+        return dsp::sanitizeFinite(raw);
+    }
+    return 0.0f;
 }
 
 float MonolithAudioProcessor::getModulated(const ParamHandle& h, ModTarget tgt) const noexcept {
@@ -225,13 +238,14 @@ int MonolithAudioProcessor::getIntChoice(const ParamHandle& h) const noexcept {
 }
 
 void MonolithAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerBlock*/) {
-    polySynth.prepare(sampleRate);
-    spectralEngine.prepare(sampleRate);
-    tapeDegradation.prepare(sampleRate);
-    dualFilter.prepare(sampleRate);
-    abyssalReverb.prepare(sampleRate);
-    safetyLimiter.prepare(sampleRate);
-    modBank.prepare(sampleRate);
+    const double safeSr = dsp::isFiniteDouble(sampleRate) ? std::max(8000.0, sampleRate) : 48000.0;
+    polySynth.prepare(safeSr);
+    spectralEngine.prepare(safeSr);
+    tapeDegradation.prepare(safeSr);
+    dualFilter.prepare(safeSr);
+    abyssalReverb.prepare(safeSr);
+    safetyLimiter.prepare(safeSr);
+    modBank.prepare(safeSr);
 
     setLatencySamples(spectralEngine.getLatencySamples() + safetyLimiter.getLatencySamples());
     lastSynthPeak = 0.0f;
@@ -240,12 +254,16 @@ void MonolithAudioProcessor::prepareToPlay(double sampleRate, int /*samplesPerBl
     pendingAudioFxOrder = activeAudioFxOrder;
     reorderPhase        = 0;
     reorderGain         = 1.0f;
-    reorderFadeStep     = 1.0f / std::max(64.0f, static_cast<float>(sampleRate * 0.006));
+    reorderFadeStep     = 1.0f / std::max(64.0f, static_cast<float>(safeSr * 0.006));
 
     tapeBypass          = FxBypassState{};
     fltBypass           = FxBypassState{};
     revBypass           = FxBypassState{};
-    fxBypassStep        = 1.0f / std::max(64.0f, static_cast<float>(sampleRate * 0.010));
+    fxBypassStep        = 1.0f / std::max(64.0f, static_cast<float>(safeSr * 0.010));
+
+    smoothMasterGain.setTimeMs(14.0f, safeSr);
+    smoothInputGain.setTimeMs(14.0f, safeSr);
+    gainSmoothersSeeded = false;
 }
 
 void MonolithAudioProcessor::releaseResources() {
@@ -315,6 +333,7 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         tapeBypass = FxBypassState{};
         fltBypass  = FxBypassState{};
         revBypass  = FxBypassState{};
+        gainSmoothersSeeded = false;
         mainOut.clear();
         peakOutL.store(0.0f, std::memory_order_relaxed);
         peakOutR.store(0.0f, std::memory_order_relaxed);
@@ -363,8 +382,13 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     float* outL = mainOut.getWritePointer(0);
     float* outR = mainOut.getWritePointer(1);
 
-    const float inGain = dsp::dbToGain(getNatural(cp.inputGain));
-    const float masterGain = dsp::dbToGain(getNatural(cp.masterGain));
+    const float targetInGain = dsp::dbToGain(getNatural(cp.inputGain));
+    const float targetMasterGain = dsp::dbToGain(getNatural(cp.masterGain));
+    if (!gainSmoothersSeeded) {
+        smoothInputGain.reset(targetInGain);
+        smoothMasterGain.reset(targetMasterGain);
+        gainSmoothersSeeded = true;
+    }
 
     float blockOutPeakL = 0.0f;
     float blockOutPeakR = 0.0f;
@@ -392,8 +416,9 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
         float chunkExtPeak = 0.0f;
         for (int s = 0; s < chunk; ++s) {
             const int idx = offset + s;
-            const float l = inPtrL ? dsp::sanitizeState(inPtrL[idx] * inGain, 16.0f) : 0.0f;
-            const float r = inPtrR ? dsp::sanitizeState(inPtrR[idx] * inGain, 16.0f) : 0.0f;
+            const float curInGain = dsp::clampf(smoothInputGain.process(targetInGain), 0.0f, 16.0f);
+            const float l = inPtrL ? dsp::sanitizeState(inPtrL[idx] * curInGain, 16.0f) : 0.0f;
+            const float r = inPtrR ? dsp::sanitizeState(inPtrR[idx] * curInGain, 16.0f) : 0.0f;
             extL[static_cast<size_t>(s)] = l;
             extR[static_cast<size_t>(s)] = r;
             chunkExtPeak = std::max({ chunkExtPeak, std::abs(l), std::abs(r) });
@@ -605,7 +630,8 @@ void MonolithAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
                 }
             }
 
-            const float effectiveGain = masterGain * reorderGain;
+            const float curMasterGain = dsp::clampf(smoothMasterGain.process(targetMasterGain), 0.0f, 4.0f);
+            const float effectiveGain = curMasterGain * reorderGain;
             float l = chunkOutL[s] * effectiveGain;
             float r = chunkOutR[s] * effectiveGain;
             safetyLimiter.processSample(l, r);
@@ -786,14 +812,14 @@ void MonolithAudioProcessor::loadFactoryPreset(int factoryId) {
             setParamNat(ParamID::stereoSpread, 0.78f);
             setParamNat(ParamID::analogDrift, 0.22f);
             setParamNat(ParamID::aEnabled, 1.0f);
-            setParamNat(ParamID::aAlgo, 16.0f); // 17 Lab Sine Osc
+            setParamNat(ParamID::aAlgo, 12.0f); // 13 Lab Sine Osc
             setParamNat(ParamID::aPitch, 0.0f);
             setParamNat(ParamID::aFine, 0.0f);
             setParamNat(ParamID::aTone, 0.34f);
             setParamNat(ParamID::aTexture, 0.48f);
             setParamNat(ParamID::aLevel, 0.88f);
             setParamNat(ParamID::bEnabled, 1.0f);
-            setParamNat(ParamID::bAlgo, 17.0f); // 18 Heterodyne Drift
+            setParamNat(ParamID::bAlgo, 13.0f); // 14 Heterodyne Drift
             setParamNat(ParamID::bPitch, 0.0f);
             setParamNat(ParamID::bFine, 3.0f);
             setParamNat(ParamID::bTone, 0.52f);
@@ -955,6 +981,19 @@ void MonolithAudioProcessor::applyStateXml(const juce::XmlElement& root) {
 
     if (auto* apvtsXml = root.getChildByName(apvts.state.getType())) {
         apvts.replaceState(juce::ValueTree::fromXml(*apvtsXml));
+        // Sanitize any NaN/Inf/out-of-range values imported from corrupt host/preset XML
+        for (auto* p : getParameters()) {
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p)) {
+                const float norm = rp->getValue();
+                if (!dsp::isFiniteBits(norm) || norm < 0.0f || norm > 1.0f)
+                    rp->setValueNotifyingHost(dsp::clamp01(rp->getDefaultValue()));
+                else if (auto* raw = apvts.getRawParameterValue(rp->paramID)) {
+                    const float rv = raw->load(std::memory_order_relaxed);
+                    if (!dsp::isFiniteBits(rv))
+                        rp->setValueNotifyingHost(dsp::clamp01(rp->getDefaultValue()));
+                }
+            }
+        }
     }
 
     if (auto* modXml = root.getChildByName("ModMatrix"))

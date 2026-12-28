@@ -262,7 +262,7 @@ void PolyDroneSynth::renderBlock(const SynthControlState& state,
             vp, tuning, extInL, extInR, state.stereoSpread, kVoiceScale, outL, outR, numSamples);
     }
 
-    // Free-run external stereo FX processing for algorithms 13..16 (indices 12..15)
+    // Free-run external stereo FX processing for algorithms 15..18 (indices 14..17)
     // when no MIDI/drone synth voices are active so live audio passes through immediately.
     const bool aIsExt = vp.aEnabled && isExternalInputAlgo(vp.aAlgo);
     const bool bIsExt = vp.bEnabled && isExternalInputAlgo(vp.bAlgo);

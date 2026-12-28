@@ -25,7 +25,7 @@ public:
 
 private:
     struct StereoFilterUnit {
-        static constexpr int kMaxCombSamples = 8192;
+        static constexpr int kMaxCombSamples = 16384;
         static constexpr int kCombMask       = kMaxCombSamples - 1;
 
         double sr = 48000.0;
@@ -57,6 +57,7 @@ private:
     StereoFilterUnit filter1;
     StereoFilterUnit filter2;
     OnePoleSmooth smoothCut1, smoothCut2, smoothRes1, smoothRes2, smoothDrive;
+    bool smoothersSeeded = false;
 
     int   activeTopology    = -1;
     int   pendingTopology   = -1;

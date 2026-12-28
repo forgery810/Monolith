@@ -37,6 +37,8 @@ private:
     float dropoutTargetGain = 1.0f;
     float dropoutEnv = 1.0f;
     float wearLpL = 0.0f, wearLpR = 0.0f;
+    float signalEnv = 0.0f;
+    float signalEnvRelCoeff = 0.9999f;
 
     // Pre/de-emphasis saturation filter state
     float preHistL = 0.0f, preHistR = 0.0f;
@@ -46,6 +48,10 @@ private:
     float decCounter = 0.0f;
     float holdL = 0.0f, holdR = 0.0f;
     float decLpL = 0.0f, decLpR = 0.0f;
+
+    // Click-free parameter smoothers
+    OnePoleSmooth smoothWow, smoothWear, smoothSat, smoothDec;
+    bool smoothersSeeded = false;
 };
 
 } // namespace monolith::dsp

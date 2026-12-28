@@ -118,12 +118,12 @@ int main() {
                    "peak=" + std::to_string(peak) + " rms=" + std::to_string(rms));
         }
 
-        // 1b. Smooth sine characterization for 17 Lab Sine Osc (16) & 18 Heterodyne Drift (17)
+        // 1b. Smooth sine characterization for 13 Lab Sine Osc (12) & 14 Heterodyne Drift (13)
         {
             eng.reset();
             eng.triggerNote(101);
             EngineParams ep;
-            ep.algo = 16; // Lab Sine Osc
+            ep.algo = 12; // Lab Sine Osc
             ep.freqHz = 220.0f;
             ep.tone = 0.0f;
             ep.texture = 0.0f;
@@ -171,7 +171,7 @@ int main() {
                 eng.reset();
                 eng.triggerNote(203);
                 EngineParams hep;
-                hep.algo = 17; // Heterodyne Drift
+                hep.algo = 13; // Heterodyne Drift
                 hep.freqHz = freq;
                 hep.tone = 0.75f;
                 hep.texture = 0.85f;
@@ -339,13 +339,13 @@ int main() {
                    + " maxBoundaryDelta=" + std::to_string(maxBoundaryDelta));
         }
 
-        // Free-run external input FX (algo 13..16) with Drone Latch OFF and zero MIDI notes
+        // Free-run external input FX (algo 15..18) with Drone Latch OFF and zero MIDI notes
         synth.reset();
         SynthControlState extSt;
         extSt.voiceMode = 0;
         extSt.droneLatch = false;
         extSt.voiceParams.aEnabled = true;
-        extSt.voiceParams.aAlgo = 12; // 13 In: +36dB Tube
+        extSt.voiceParams.aAlgo = 14; // 15 In: +36dB Tube
         extSt.voiceParams.bEnabled = false;
         std::vector<float> extInL(kN), extInR(kN);
         for (int i = 0; i < kN; ++i) {
@@ -356,20 +356,20 @@ int main() {
         synth.renderBlock(extSt, tuning, extInL.data(), extInR.data(), bufL.data(), bufR.data(), kN);
         float extPeak = 0.0f, extRms = 0.0f;
         const bool extOk = checkFiniteAndNonZero(bufL.data(), bufR.data(), kN, extPeak, extRms);
-        report("External Input Free-Run (Algo 13, No MIDI/Latch)", extOk,
+        report("External Input Free-Run (Algo 15, No MIDI/Latch)", extOk,
                "peak=" + std::to_string(extPeak) + " rms=" + std::to_string(extRms));
 
-        // New synth algorithms 17..18 (indices 16..17) must NOT trigger external-input free-run when idle
+        // Smooth sine synth algorithms 13..14 (indices 12..13) must NOT trigger external-input free-run when idle
         synth.reset();
         extSt.voiceParams.aEnabled = true;
-        extSt.voiceParams.aAlgo = 16; // 17 Lab Sine Osc
+        extSt.voiceParams.aAlgo = 12; // 13 Lab Sine Osc
         extSt.voiceParams.bEnabled = true;
-        extSt.voiceParams.bAlgo = 17; // 18 Heterodyne Drift
+        extSt.voiceParams.bAlgo = 13; // 14 Heterodyne Drift
         synth.renderBlock(extSt, tuning, extInL.data(), extInR.data(), bufL.data(), bufR.data(), kN);
         float idleMax = 0.0f;
         for (int i = 0; i < kN; ++i)
             idleMax = std::max({ idleMax, std::abs(bufL[static_cast<size_t>(i)]), std::abs(bufR[static_cast<size_t>(i)]) });
-        report("Synth Algos 17..18 Stay Silent Without MIDI/Latch", idleMax == 0.0f,
+        report("Synth Algos 13..14 Stay Silent Without MIDI/Latch", idleMax == 0.0f,
                "idleMax=" + std::to_string(idleMax));
     }
 

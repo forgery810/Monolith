@@ -99,6 +99,8 @@ private:
     bool wetNeedsReset = false;
     float wetEnableGain = 1.0f;
     float wetFadeStep = 1.0f / 480.0f;
+    OnePoleSmooth smoothMix;
+    bool mixSeeded = false;
 
     // Spectral state per channel
     std::array<std::array<float, kNumBins>, 2> prevInPhase {};

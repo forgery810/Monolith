@@ -12,11 +12,17 @@ inline constexpr float kPi    = 3.14159265358979323846f;
 inline constexpr float kTwoPi = 6.28318530717958647692f;
 inline constexpr float kInvTwoPi = 1.0f / kTwoPi;
 
-// Bit-exact IEEE-754 finite check (safe even under MSVC /fp:fast and -ffast-math)
+// Bit-exact IEEE-754 finite checks (safe even under MSVC /fp:fast and -ffast-math)
 inline bool isFiniteBits(float x) noexcept {
     uint32_t bits = 0;
     std::memcpy(&bits, &x, sizeof(bits));
     return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+inline bool isFiniteDouble(double x) noexcept {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &x, sizeof(bits));
+    return (bits & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL;
 }
 
 // Inner-loop pass-through (hardware FTZ/DAZ enabled via ScopedNoDenormals)
@@ -29,6 +35,14 @@ inline float sanitizeFinite(float x) noexcept {
 }
 
 inline float clampf(float x, float lo, float hi) noexcept {
+    if (!isFiniteBits(x)) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &x, sizeof(bits));
+        // Only +-Inf has mantissa == 0; NaN has non-zero mantissa -> return lo safely
+        if ((bits & 0x007FFFFFu) == 0u)
+            return (bits & 0x80000000u) ? lo : hi;
+        return lo;
+    }
     return (x < lo) ? lo : ((x > hi) ? hi : x);
 }
 
@@ -36,11 +50,25 @@ inline float clampf(float x, float lo, float hi) noexcept {
 inline float sanitizeState(float x, float maxAbs = 16.0f) noexcept {
     if (!isFiniteBits(x))
         return 0.0f;
-    return clampf(x, -maxAbs, maxAbs);
+    return (x < -maxAbs) ? -maxAbs : ((x > maxAbs) ? maxAbs : x);
 }
 
 inline float clamp01(float x) noexcept {
     return clampf(x, 0.0f, 1.0f);
+}
+
+// Safe phase wrapping into [0, 1) immune to NaN, +-Inf, tiny negatives (-1e-9f), and huge values
+inline float wrapPhase01(float p) noexcept {
+    if (!isFiniteBits(p))
+        return 0.0f;
+    if (p >= 0.0f && p < 1.0f)
+        return p;
+    if (p < -1.0e6f || p > 1.0e6f)
+        p = std::fmod(p, 1.0f);
+    p -= std::floor(p);
+    if (!isFiniteBits(p) || p < 0.0f || p >= 1.0f)
+        return 0.0f;
+    return p;
 }
 
 inline float lerpf(float a, float b, float t) noexcept {
@@ -57,8 +85,12 @@ struct SinLut {
 
 inline const SinLut kSinLut;
 
-// Fast linearly-interpolated sine for normalized phase [0..1) (zero TLS guard overhead)
+// Fast linearly-interpolated sine for normalized phase [0..1) (zero TLS guard overhead, NaN/Inf/huge-safe)
 inline float fastSin01(float phase01) noexcept {
+    if (!isFiniteBits(phase01))
+        return 0.0f;
+    if (phase01 < -1.0e5f || phase01 > 1.0e5f)
+        phase01 = wrapPhase01(phase01);
     const float scaled = phase01 * 2048.0f;
     const float fl = std::floor(scaled);
     const int idx = static_cast<int>(fl) & 2047;
@@ -69,10 +101,14 @@ inline float fastSin01(float phase01) noexcept {
 }
 
 inline float fastCos01(float phase01) noexcept {
+    if (!isFiniteBits(phase01))
+        return 1.0f;
     return fastSin01(phase01 + 0.25f);
 }
 
 inline float fastSinRad(float radians) noexcept {
+    if (!isFiniteBits(radians))
+        return 0.0f;
     return fastSin01(radians * kInvTwoPi);
 }
 
@@ -84,8 +120,10 @@ inline float fastTanPi(float x) noexcept {
     return s / c;
 }
 
-// Fast branchless atan2 approximation (max error < 0.004 rad)
+// Fast branchless atan2 approximation (max error < 0.004 rad, NaN/Inf-safe)
 inline float fastAtan2(float y, float x) noexcept {
+    if (!isFiniteBits(y) || !isFiniteBits(x))
+        return 0.0f;
     const float absY = std::abs(y) + 1.0e-15f;
     float r, angle;
     if (x >= 0.0f) {
@@ -98,8 +136,15 @@ inline float fastAtan2(float y, float x) noexcept {
     return (y < 0.0f) ? -angle : angle;
 }
 
-// Fast rational Padé-like tanh approximation accurate within ~0.3% and smooth everywhere
+// Fast rational Padé-like tanh approximation accurate within ~0.3% and NaN/Inf-safe under /fp:fast
 inline float fastTanh(float x) noexcept {
+    if (!isFiniteBits(x)) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &x, sizeof(bits));
+        if ((bits & 0x007FFFFFu) == 0u) // +-Inf
+            return (bits & 0x80000000u) ? -1.0f : 1.0f;
+        return 0.0f; // NaN
+    }
     if (x < -3.0f) return -1.0f;
     if (x > 3.0f)  return 1.0f;
     const float x2 = x * x;
@@ -107,6 +152,8 @@ inline float fastTanh(float x) noexcept {
 }
 
 inline float softLimit(float x, float ceiling = 1.0f) noexcept {
+    if (!isFiniteBits(x) || !isFiniteBits(ceiling) || ceiling <= 1.0e-6f)
+        return 0.0f;
     const float s = x / ceiling;
     return ceiling * fastTanh(s);
 }
@@ -133,7 +180,10 @@ inline float cubicHermite(float y0, float y1, float y2, float y3, float frac) no
 }
 
 inline float dbToGain(float db) noexcept {
-    return std::pow(10.0f, db * 0.05f);
+    if (!isFiniteBits(db))
+        return 0.0f;
+    const float clamped = clampf(db, -120.0f, 48.0f);
+    return std::pow(10.0f, clamped * 0.05f);
 }
 
 struct DcBlocker {
@@ -142,7 +192,8 @@ struct DcBlocker {
     float coeff = 0.995f;
 
     void prepare(double sampleRate, float cutoffHz = 12.0f) noexcept {
-        const float w = kTwoPi * cutoffHz / static_cast<float>(std::max(1000.0, sampleRate));
+        const double safeSr = isFiniteDouble(sampleRate) ? std::max(1000.0, sampleRate) : 48000.0;
+        const float w = kTwoPi * clampf(cutoffHz, 1.0f, 200.0f) / static_cast<float>(safeSr);
         coeff = clampf(1.0f - w, 0.90f, 0.9995f);
         reset();
     }
@@ -153,8 +204,9 @@ struct DcBlocker {
     }
 
     float process(float x) noexcept {
-        const float y = x - x1 + coeff * y1;
-        x1 = sanitizeState(x, 32.0f);
+        const float safeX = sanitizeState(x, 32.0f);
+        const float y = safeX - x1 + coeff * y1;
+        x1 = safeX;
         y1 = sanitizeState(y, 32.0f);
         return y1;
     }
@@ -165,20 +217,25 @@ struct OnePoleSmooth {
     float coeff = 0.99f;
 
     void setTimeMs(float ms, double sampleRate) noexcept {
-        if (ms <= 0.05f || sampleRate <= 1.0) {
+        const double safeSr = isFiniteDouble(sampleRate) ? sampleRate : 48000.0;
+        if (!isFiniteBits(ms) || ms <= 0.05f || safeSr <= 1.0) {
             coeff = 0.0f;
             return;
         }
-        coeff = std::exp(-1.0f / (0.001f * ms * static_cast<float>(sampleRate)));
+        coeff = std::exp(-1.0f / (0.001f * ms * static_cast<float>(safeSr)));
     }
 
     void reset(float v = 0.0f) noexcept {
-        state = v;
+        state = sanitizeFinite(v);
     }
 
     float process(float target) noexcept {
+        if (!isFiniteBits(target)) {
+            state = sanitizeFinite(state);
+            return state;
+        }
         state = target + coeff * (state - target);
-        state = sanitize(state);
+        state = sanitizeFinite(state);
         return state;
     }
 };

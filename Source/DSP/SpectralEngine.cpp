@@ -24,7 +24,7 @@ SpectralEngine::SpectralEngine() {
 }
 
 void SpectralEngine::prepare(double sampleRate) {
-    sr = std::max(8000.0, sampleRate);
+    sr = isFiniteDouble(sampleRate) ? std::max(8000.0, sampleRate) : 48000.0;
 
     const float minFreq = 35.0f;
     const float maxFreq = std::min(18000.0f, static_cast<float>(sr) * 0.46f);
@@ -39,6 +39,7 @@ void SpectralEngine::prepare(double sampleRate) {
 
     cachedTilt = -99.0f;
     wetFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.010));
+    smoothMix.setTimeMs(12.0f, sr);
     updateTiltTable(0.0f);
     reset();
 }
@@ -62,6 +63,8 @@ void SpectralEngine::reset() {
     bypassSeeded = false;
     wetNeedsReset = false;
     wetEnableGain = 1.0f;
+    mixSeeded = false;
+    smoothMix.reset(0.0f);
 }
 
 void SpectralEngine::updateTiltTable(float tiltParam) noexcept {
@@ -87,8 +90,13 @@ void SpectralEngine::processBlock(float* left, float* right, int numSamples,
                                   const SpectralParams& params,
                                   WaterfallFifo* waterfallOut) noexcept {
     constexpr int mask = kFftSize - 1;
-    const float mix = clamp01(params.mix);
-    const bool wantActive = params.enabled && !(mix < 0.002f && !params.freeze);
+    const float targetMix = clamp01(params.mix);
+    if (!mixSeeded) {
+        smoothMix.reset(targetMix);
+        mixSeeded = true;
+    }
+
+    const bool wantActive = params.enabled && (targetMix >= 0.002f || smoothMix.state >= 0.001f || params.freeze);
     if (!bypassSeeded) {
         wetEnableGain = wantActive ? 1.0f : 0.0f;
         wetNeedsReset = wantActive;
@@ -111,6 +119,7 @@ void SpectralEngine::processBlock(float* left, float* right, int numSamples,
         updateTiltTable(params.tilt);
 
     for (int i = 0; i < numSamples; ++i) {
+        const float curMix = clamp01(smoothMix.process(targetMix));
         if (wantActive) {
             if (wetEnableGain < 1.0f)
                 wetEnableGain = std::min(1.0f, wetEnableGain + wetFadeStep);
@@ -141,9 +150,9 @@ void SpectralEngine::processBlock(float* left, float* right, int numSamples,
             right[i] = dryR;
         } else {
             const float wg = wetEnableGain * wetEnableGain * (3.0f - 2.0f * wetEnableGain);
-            const float effMix = mix * wg;
-            left[i]  = lerpf(dryL, wetL, effMix);
-            right[i] = lerpf(dryR, wetR, effMix);
+            const float effMix = curMix * wg;
+            left[i]  = sanitizeState(lerpf(dryL, wetL, effMix), 4.0f);
+            right[i] = sanitizeState(lerpf(dryR, wetR, effMix), 4.0f);
         }
 
         ringWriteIdx = (ringWriteIdx + 1) & mask;
@@ -230,9 +239,10 @@ void SpectralEngine::processChannelFrame(int ch, const SpectralParams& params,
     fft.performRealOnlyForwardTransform(realFftBuf.data(), true);
 
     const float smear = clamp01(params.smear);
+    const float safeShiftSt = clampf(params.shiftSt, -12.0f, 12.0f);
     const float temporalFeedback = smear * 0.945f;
     const float expectedOmega = kTwoPi * static_cast<float>(kHopSize) / static_cast<float>(kFftSize);
-    const bool bypassPhaseSynth = (!params.freeze && smear < 0.004f && std::abs(params.shiftSt) < 0.04f);
+    const bool bypassPhaseSynth = (!params.freeze && smear < 0.004f && std::abs(safeShiftSt) < 0.04f);
 
     const float dcSign = (realFftBuf[0] >= 0.0f) ? 1.0f : -1.0f;
     const float nyqSign = (realFftBuf[static_cast<size_t>((kNumBins - 1) * 2)] >= 0.0f) ? 1.0f : -1.0f;
@@ -279,8 +289,8 @@ void SpectralEngine::processChannelFrame(int ch, const SpectralParams& params,
     }
 
     // 3. Formant / Pitch Shift + Precomputed Tilt + Real-Only Complex Packing
-    const bool doShift = std::abs(params.shiftSt) >= 0.04f;
-    const float shiftRatio = doShift ? std::pow(2.0f, clampf(params.shiftSt, -12.0f, 12.0f) / 12.0f) : 1.0f;
+    const bool doShift = std::abs(safeShiftSt) >= 0.04f;
+    const float shiftRatio = doShift ? std::pow(2.0f, safeShiftSt / 12.0f) : 1.0f;
     const float invShiftRatio = 1.0f / shiftRatio;
     const float diffusion = (params.freeze ? 0.42f : 0.0f) + smear * 0.78f;
     const float jitterScale = kPi * clamp01(diffusion) * 0.35f;

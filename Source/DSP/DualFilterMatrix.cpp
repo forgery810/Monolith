@@ -6,7 +6,7 @@
 namespace monolith::dsp {
 
 void DualFilterMatrix::StereoFilterUnit::prepare(double sampleRate) {
-    sr = std::max(8000.0, sampleRate);
+    sr = isFiniteDouble(sampleRate) ? std::max(8000.0, sampleRate) : 48000.0;
     invSr = 1.0f / static_cast<float>(sr);
     typeFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.008));
     combL.assign(kMaxCombSamples, 0.0f);
@@ -148,7 +148,7 @@ void DualFilterMatrix::StereoFilterUnit::processSample(int type, float cutoffHz,
 }
 
 void DualFilterMatrix::prepare(double sampleRate) {
-    sr = std::max(8000.0, sampleRate);
+    sr = isFiniteDouble(sampleRate) ? std::max(8000.0, sampleRate) : 48000.0;
     topoFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.008));
     filter1.prepare(sr);
     filter2.prepare(sr);
@@ -159,16 +159,7 @@ void DualFilterMatrix::prepare(double sampleRate) {
     smoothRes2.setTimeMs(12.0f, sr);
     smoothDrive.setTimeMs(12.0f, sr);
 
-    smoothCut1.reset(2400.0f);
-    smoothCut2.reset(780.0f);
-    smoothRes1.reset(0.28f);
-    smoothRes2.reset(0.35f);
-    smoothDrive.reset(0.22f);
-
-    activeTopology = -1;
-    pendingTopology = -1;
-    topoFadePhase = 0;
-    topoFadeGain = 1.0f;
+    reset();
 }
 
 void DualFilterMatrix::reset() {
@@ -178,9 +169,26 @@ void DualFilterMatrix::reset() {
     pendingTopology = -1;
     topoFadePhase = 0;
     topoFadeGain = 1.0f;
+    smoothersSeeded = false;
 }
 
 void DualFilterMatrix::processBlock(float* left, float* right, int numSamples, const FilterMatrixParams& p) noexcept {
+    const float maxCut = static_cast<float>(sr) * 0.44f;
+    const float targetCut1 = clampf(p.flt1Cutoff, 20.0f, maxCut);
+    const float targetCut2 = clampf(p.flt2Cutoff, 20.0f, maxCut);
+    const float targetRes1 = clampf(p.flt1Res, 0.0f, 0.98f);
+    const float targetRes2 = clampf(p.flt2Res, 0.0f, 0.98f);
+    const float targetDrv  = clamp01(p.drive);
+
+    if (!smoothersSeeded) {
+        smoothCut1.reset(targetCut1);
+        smoothCut2.reset(targetCut2);
+        smoothRes1.reset(targetRes1);
+        smoothRes2.reset(targetRes2);
+        smoothDrive.reset(targetDrv);
+        smoothersSeeded = true;
+    }
+
     if (activeTopology < 0) {
         activeTopology = p.topology;
         pendingTopology = p.topology;
@@ -211,11 +219,11 @@ void DualFilterMatrix::processBlock(float* left, float* right, int numSamples, c
             }
         }
 
-        const float c1  = smoothCut1.process(p.flt1Cutoff);
-        const float c2  = smoothCut2.process(p.flt2Cutoff);
-        const float r1  = smoothRes1.process(p.flt1Res);
-        const float r2  = smoothRes2.process(p.flt2Res);
-        const float drv = smoothDrive.process(p.drive);
+        const float c1  = clampf(smoothCut1.process(targetCut1), 20.0f, maxCut);
+        const float c2  = clampf(smoothCut2.process(targetCut2), 20.0f, maxCut);
+        const float r1  = clampf(smoothRes1.process(targetRes1), 0.0f, 0.98f);
+        const float r2  = clampf(smoothRes2.process(targetRes2), 0.0f, 0.98f);
+        const float drv = clamp01(smoothDrive.process(targetDrv));
 
         if ((i & 3) == 0) {
             preDrive1 = 1.0f + 2.8f * clamp01(drv);
@@ -260,8 +268,8 @@ void DualFilterMatrix::processBlock(float* left, float* right, int numSamples, c
             outR *= tg;
         }
 
-        left[i]  = sanitize(outL);
-        right[i] = sanitize(outR);
+        left[i]  = sanitizeState(outL, 8.0f);
+        right[i] = sanitizeState(outR, 8.0f);
     }
 }
 

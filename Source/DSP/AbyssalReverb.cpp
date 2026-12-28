@@ -54,7 +54,7 @@ void AbyssalReverb::hadamard8(std::array<float, kNumLines>& x) noexcept {
 }
 
 void AbyssalReverb::prepare(double sampleRate) {
-    sr = std::max(8000.0, sampleRate);
+    sr = isFiniteDouble(sampleRate) ? std::max(8000.0, sampleRate) : 48000.0;
     invSr = 1.0f / static_cast<float>(sr);
 
     for (int i = 0; i < kNumLines; ++i)
@@ -68,12 +68,6 @@ void AbyssalReverb::prepare(double sampleRate) {
     smoothDamp.setTimeMs(20.0f, sr);
     smoothShimmer.setTimeMs(20.0f, sr);
     smoothMix.setTimeMs(15.0f, sr);
-
-    smoothSize.reset(1.15f);
-    smoothDecay.reset(0.78f);
-    smoothDamp.reset(0.55f);
-    smoothShimmer.reset(0.32f);
-    smoothMix.reset(0.42f);
 
     reset();
 }
@@ -97,14 +91,30 @@ void AbyssalReverb::reset() {
     shimmerFbR = 0.0f;
     shimmerLpL = 0.0f;
     shimmerLpR = 0.0f;
+    smoothersSeeded = false;
 }
 
 void AbyssalReverb::processBlock(float* left, float* right, int numSamples, const ReverbParams& p) noexcept {
     constexpr int lineMask = kMaxLineSamples - 1;
     constexpr int loopMask = kLoopBufSamples - 1;
 
+    const float targetSize    = clampf(p.size, 0.2f, 2.0f);
+    const float targetDecay   = clamp01(p.decay);
+    const float targetDamp    = clamp01(p.damp);
+    const float targetShimmer = clamp01(p.shimmer);
+    const float targetMix     = clamp01(p.mix);
+    if (!smoothersSeeded) {
+        smoothSize.reset(targetSize);
+        smoothDecay.reset(targetDecay);
+        smoothDamp.reset(targetDamp);
+        smoothShimmer.reset(targetShimmer);
+        smoothMix.reset(targetMix);
+        smoothersSeeded = true;
+    }
+
     const float srScale = static_cast<float>(sr / 48000.0);
-    const float pitchRatio = std::pow(2.0f, clampf(p.loopPitchSt, -24.0f, 24.0f) / 12.0f);
+    const float safePitchSt = clampf(p.loopPitchSt, -24.0f, 24.0f);
+    const float pitchRatio = std::pow(2.0f, safePitchSt / 12.0f);
     const float grainLen = clampf(0.11f * static_cast<float>(sr), 512.0f, 8192.0f);
     const float grainStep = (1.0f - pitchRatio) / grainLen;
     const float hpfCoeff = clampf(1.0f - (kTwoPi * 24.0f * invSr), 0.90f, 0.999f);
@@ -115,11 +125,11 @@ void AbyssalReverb::processBlock(float* left, float* right, int numSamples, cons
     float fbGain = 0.90f;
 
     for (int s = 0; s < numSamples; ++s) {
-        const float sizeVal    = clampf(smoothSize.process(p.size), 0.2f, 2.0f);
-        const float decayVal   = clamp01(smoothDecay.process(p.decay));
-        const float dampVal    = clamp01(smoothDamp.process(p.damp));
-        const float shimmerVal = clamp01(smoothShimmer.process(p.shimmer));
-        const float mixVal     = clamp01(smoothMix.process(p.mix));
+        const float sizeVal    = clampf(smoothSize.process(targetSize), 0.2f, 2.0f);
+        const float decayVal   = clamp01(smoothDecay.process(targetDecay));
+        const float dampVal    = clamp01(smoothDamp.process(targetDamp));
+        const float shimmerVal = clamp01(smoothShimmer.process(targetShimmer));
+        const float mixVal     = clamp01(smoothMix.process(targetMix));
 
         if ((s & 7) == 0)
             fbGain = lerpf(0.32f, 0.995f, std::sqrt(decayVal));
@@ -150,11 +160,10 @@ void AbyssalReverb::processBlock(float* left, float* right, int numSamples, cons
         // 3. Stereo Dual-Head Hann-Windowed Pitch-Shifting Micro-Looper
         const float loopInL = inL * 0.45f + wetFdnL * 0.65f + shimmerFbL * 0.38f * shimmerVal;
         const float loopInR = inR * 0.45f + wetFdnR * 0.65f + shimmerFbR * 0.38f * shimmerVal;
-        loopBufL[static_cast<size_t>(loopWriteIdx)] = sanitize(fastTanh(loopInL));
-        loopBufR[static_cast<size_t>(loopWriteIdx)] = sanitize(fastTanh(loopInR));
+        loopBufL[static_cast<size_t>(loopWriteIdx)] = sanitizeState(fastTanh(loopInL), 2.0f);
+        loopBufR[static_cast<size_t>(loopWriteIdx)] = sanitizeState(fastTanh(loopInR), 2.0f);
 
-        grainPhase += grainStep;
-        grainPhase -= std::floor(grainPhase);
+        grainPhase = wrapPhase01(grainPhase + grainStep);
 
         float loopOutL = 0.0f, loopOutR = 0.0f;
         if (shimmerVal > 0.002f) {

@@ -17,7 +17,7 @@ struct EngineParams {
 
 class SoundEngine {
 public:
-    static constexpr int kMaxDelaySamples = 16384;
+    static constexpr int kMaxDelaySamples = 32768;
     static constexpr int kDelayMask       = kMaxDelaySamples - 1;
 
     SoundEngine() = default;
@@ -147,9 +147,13 @@ private:
     float cachedBowDelayL = 400.0f;
     float cachedBowDelayR = 402.0f;
     OnePoleSmooth smoothBowDelayL, smoothBowDelayR;
+    OnePoleSmooth smoothOverdriveGain, smoothTankDelay, smoothResonDelay;
     bool bowDelaySeeded = false;
+    bool overdriveSeeded = false;
+    bool tankDelaySeeded = false;
+    bool resonDelaySeeded = false;
 
-    // Lab Sine Osc (16) & Heterodyne Drift (17) state
+    // Lab Sine Osc (12) & Heterodyne Drift (13) state
     float labBeatPhase = 0.0f;
     float labQuadSmooth = 0.0f;
     float labToneSmooth = 0.5f;

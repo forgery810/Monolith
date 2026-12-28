@@ -37,6 +37,9 @@ jobs:
       - name: Run DSP Smoke Test
         run: .\build\Monolith_DspSmokeTest_artefacts\Release\Monolith_DspSmokeTest.exe
 
+      - name: Run DSP Safety Test
+        run: .\build\Monolith_DspSafetyTest_artefacts\Release\Monolith_DspSafetyTest.exe
+
       - name: Package Windows release
         shell: pwsh
         run: |
@@ -85,6 +88,9 @@ jobs:
 
       - name: Run DSP Smoke Test
         run: ./build/Monolith_DspSmokeTest_artefacts/Release/Monolith_DspSmokeTest
+
+      - name: Run DSP Safety Test
+        run: ./build/Monolith_DspSafetyTest_artefacts/Release/Monolith_DspSafetyTest
 
       - name: Stage, Ad-Hoc Sign, and Package macOS release
         run: |
@@ -199,6 +205,9 @@ jobs:
 
       - name: Run DSP Smoke Test
         run: xvfb-run -a ./build/Monolith_DspSmokeTest_artefacts/Release/Monolith_DspSmokeTest
+
+      - name: Run DSP Safety Test
+        run: xvfb-run -a ./build/Monolith_DspSafetyTest_artefacts/Release/Monolith_DspSafetyTest
 
       - name: Package Linux release
         run: |

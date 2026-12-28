@@ -8,8 +8,7 @@ namespace monolith::dsp {
 namespace {
 
 inline float wrapPhase(float p) noexcept {
-    p -= std::floor(p);
-    return p;
+    return wrapPhase01(p);
 }
 
 inline float readDelayHermite(const std::vector<float>& buf, int writeIdx, float delaySamples) noexcept {
@@ -83,7 +82,7 @@ float SoundEngine::ModalResonator::process(float x) noexcept {
 }
 
 void SoundEngine::prepare(double sampleRate, uint32_t seedOffset) {
-    sr = std::max(8000.0, sampleRate);
+    sr = isFiniteDouble(sampleRate) ? std::max(8000.0, sampleRate) : 48000.0;
     invSr = 1.0f / static_cast<float>(sr);
     algoFadeStep = 1.0f / std::max(64.0f, static_cast<float>(sr * 0.012));
     rng.seed(0x4D4F4E4Fu + seedOffset * 7919u);
@@ -92,6 +91,9 @@ void SoundEngine::prepare(double sampleRate, uint32_t seedOffset) {
     delayBufR.assign(kMaxDelaySamples, 0.0f);
     smoothBowDelayL.setTimeMs(3.0f, sr);
     smoothBowDelayR.setTimeMs(3.0f, sr);
+    smoothOverdriveGain.setTimeMs(14.0f, sr);
+    smoothTankDelay.setTimeMs(20.0f, sr);
+    smoothResonDelay.setTimeMs(12.0f, sr);
     dcL.prepare(sr, 10.0f);
     dcR.prepare(sr, 10.0f);
     reset();
@@ -103,6 +105,9 @@ void SoundEngine::reset() {
     delayWriteIdx = 0;
     wgLpL = wgLpR = 0.0f;
     bowDelaySeeded = false;
+    overdriveSeeded = false;
+    tankDelaySeeded = false;
+    resonDelaySeeded = false;
 
     for (int i = 0; i < 8; ++i) {
         phasesL[static_cast<size_t>(i)] = rng.nextFloat();
@@ -157,8 +162,10 @@ void SoundEngine::reset() {
 }
 
 void SoundEngine::resetAlgorithmState(int oldAlgo, int newAlgo) noexcept {
-    // Only zero the large delay buffers when entering/leaving delay-based algorithms (0: Bowed Waveguide, 15: Feedback Tank)
-    if (oldAlgo == 0 || oldAlgo == 15 || newAlgo == 0 || newAlgo == 15) {
+    // Only zero the large delay buffers when entering/leaving delay-based algorithms (0: Bowed Waveguide, 15: Pitch Reson, 17: Feedback Tank)
+    const bool usesDelay = (oldAlgo == 0 || oldAlgo == 15 || oldAlgo == 17
+                         || newAlgo == 0 || newAlgo == 15 || newAlgo == 17);
+    if (usesDelay) {
         std::fill(delayBufL.begin(), delayBufL.end(), 0.0f);
         std::fill(delayBufR.begin(), delayBufR.end(), 0.0f);
         delayWriteIdx = 0;
@@ -187,6 +194,9 @@ void SoundEngine::resetAlgorithmState(int oldAlgo, int newAlgo) noexcept {
     for (auto& b : bubbles) b = Bubble{};
 
     osLpL = osLpR = 0.0f;
+    overdriveSeeded = false;
+    tankDelaySeeded = false;
+    resonDelaySeeded = false;
     labBeatPhase = 0.0f;
     labSmoothSeeded = false;
     hetPullL = hetPullR = 0.0f;
@@ -233,9 +243,13 @@ void SoundEngine::prepareBlock(const EngineParams& p) noexcept {
     prepareBlockForAlgo(p, activeAlgo);
 }
 
-void SoundEngine::prepareBlockForAlgo(const EngineParams& p, int algo) noexcept {
+void SoundEngine::prepareBlockForAlgo(const EngineParams& rawP, int algo) noexcept {
     blockPrepared = true;
     const float srF = static_cast<float>(sr);
+    EngineParams p = rawP;
+    p.freqHz  = clampf(rawP.freqHz, 8.0f, srF * 0.44f);
+    p.tone    = clamp01(rawP.tone);
+    p.texture = clamp01(rawP.texture);
 
     switch (algo) {
         case 0: {
@@ -292,12 +306,12 @@ void SoundEngine::prepareBlockForAlgo(const EngineParams& p, int algo) noexcept 
             cachedBubbleDecay = std::exp(-invSr / (0.015f + 0.055f * p.tone));
             break;
         }
-        case 12: {
+        case 14: {
             const float driveDb = 6.0f + 30.0f * clamp01(p.texture);
             cachedOverdriveGain = dbToGain(driveDb);
             break;
         }
-        case 14: {
+        case 16: {
             static constexpr std::array<float, 8> kBandFreqs {
                 110.0f, 220.0f, 390.0f, 680.0f, 1150.0f, 1950.0f, 3300.0f, 5600.0f
             };
@@ -316,7 +330,14 @@ void SoundEngine::prepareBlockForAlgo(const EngineParams& p, int algo) noexcept 
     }
 }
 
-void SoundEngine::processSample(const EngineParams& p, float& outL, float& outR) noexcept {
+void SoundEngine::processSample(const EngineParams& rawP, float& outL, float& outR) noexcept {
+    EngineParams p = rawP;
+    p.freqHz  = clampf(rawP.freqHz, 8.0f, static_cast<float>(sr) * 0.44f);
+    p.tone    = clamp01(rawP.tone);
+    p.texture = clamp01(rawP.texture);
+    p.extInL  = sanitizeState(rawP.extInL, 16.0f);
+    p.extInR  = sanitizeState(rawP.extInR, 16.0f);
+
     if (activeAlgo < 0) {
         activeAlgo = p.algo;
         pendingAlgo = p.algo;
@@ -368,12 +389,12 @@ void SoundEngine::processSample(const EngineParams& p, float& outL, float& outR)
         case 9:  processMetallicTube(p, outL, outR); break;
         case 10: processHydroCavitation(p, outL, outR); break;
         case 11: processIndustrialScrape(p, outL, outR); break;
-        case 12: processTubeOverdrive(p, outL, outR); break;
-        case 13: processPitchResonator(p, outL, outR); break;
-        case 14: processVocoder(p, outL, outR); break;
-        case 15: processFeedbackTank(p, outL, outR); break;
-        case 16: processLabSineOsc(p, outL, outR); break;
-        case 17: processHeterodyneDrift(p, outL, outR); break;
+        case 12: processLabSineOsc(p, outL, outR); break;
+        case 13: processHeterodyneDrift(p, outL, outR); break;
+        case 14: processTubeOverdrive(p, outL, outR); break;
+        case 15: processPitchResonator(p, outL, outR); break;
+        case 16: processVocoder(p, outL, outR); break;
+        case 17: processFeedbackTank(p, outL, outR); break;
         default: processSawPulseSwarm(p, outL, outR); break;
     }
 
@@ -756,9 +777,14 @@ void SoundEngine::processIndustrialScrape(const EngineParams& p, float& outL, fl
     outR = fastTanh(foldedR) * 0.65f;
 }
 
-// 12: Input: +36dB Tube/Diode Overdrive (2x oversampled)
+// 14: Input: +36dB Tube/Diode Overdrive (2x oversampled, smoothed gain)
 void SoundEngine::processTubeOverdrive(const EngineParams& p, float& outL, float& outR) noexcept {
-    const float drive = cachedOverdriveGain;
+    const float targetDrive = dbToGain(6.0f + 30.0f * clamp01(p.texture));
+    if (!overdriveSeeded) {
+        smoothOverdriveGain.reset(targetDrive);
+        overdriveSeeded = true;
+    }
+    const float drive = clampf(smoothOverdriveGain.process(targetDrive), 1.0f, 64.0f);
     const float bias = 0.18f * p.texture;
     const float biasOff = fastTanh(bias);
 
@@ -777,31 +803,37 @@ void SoundEngine::processTubeOverdrive(const EngineParams& p, float& outL, float
     const float avgR = 0.5f * (clipStage(midR * drive) + clipStage(p.extInR * drive));
 
     const float lpAlpha = lerpf(0.06f, 0.90f, p.tone);
-    osLpL = sanitize(osLpL + lpAlpha * (avgL - osLpL));
-    osLpR = sanitize(osLpR + lpAlpha * (avgR - osLpR));
+    osLpL = sanitizeState(osLpL + lpAlpha * (avgL - osLpL), 8.0f);
+    osLpR = sanitizeState(osLpR + lpAlpha * (avgR - osLpR), 8.0f);
 
     outL = osLpL * 0.78f;
     outR = osLpR * 0.78f;
 }
 
-// 13: Input: Pitch-Tracking Resonator
+// 15: Input: Pitch-Tracking Resonator
 void SoundEngine::processPitchResonator(const EngineParams& p, float& outL, float& outR) noexcept {
     const float monoIn = 0.5f * (p.extInL + p.extInR);
-    ptEnv = ptEnv * 0.995f + std::abs(monoIn) * 0.005f;
+    ptEnv = sanitizeState(ptEnv * 0.995f + std::abs(monoIn) * 0.005f, 8.0f);
 
     ++ptSamplesSinceZc;
     if (ptPrevSample <= 0.0f && monoIn > 0.0f && ptEnv > 0.002f) {
         if (ptSamplesSinceZc > static_cast<int>(sr / 1500.0) &&
             ptSamplesSinceZc < static_cast<int>(sr / 30.0)) {
             const float measured = static_cast<float>(sr) / static_cast<float>(ptSamplesSinceZc);
-            ptDetectedFreq = lerpf(ptDetectedFreq, measured, 0.15f);
+            ptDetectedFreq = clampf(lerpf(ptDetectedFreq, measured, 0.15f), 25.0f, 3000.0f);
         }
         ptSamplesSinceZc = 0;
     }
     ptPrevSample = monoIn;
 
     const float targetFreq = lerpf(ptDetectedFreq, p.freqHz, 0.35f + 0.45f * p.texture);
-    const float delaySamps = clampf(static_cast<float>(sr) / clampf(targetFreq, 25.0f, 3000.0f),
+    const float targetDelay = clampf(static_cast<float>(sr) / clampf(targetFreq, 25.0f, 3000.0f),
+                                     4.0f, static_cast<float>(kMaxDelaySamples - 8));
+    if (!resonDelaySeeded) {
+        smoothResonDelay.reset(targetDelay);
+        resonDelaySeeded = true;
+    }
+    const float delaySamps = clampf(smoothResonDelay.process(targetDelay),
                                     4.0f, static_cast<float>(kMaxDelaySamples - 8));
 
     const float tapL = readDelayHermite(delayBufL, delayWriteIdx, delaySamps);
@@ -811,8 +843,8 @@ void SoundEngine::processPitchResonator(const EngineParams& p, float& outL, floa
     const float nextL = fastTanh(p.extInL * 0.65f + tapL * fb);
     const float nextR = fastTanh(p.extInR * 0.65f + tapR * fb);
 
-    wgLpL = sanitize(nextL + 0.35f * (wgLpL - nextL));
-    wgLpR = sanitize(nextR + 0.35f * (wgLpR - nextR));
+    wgLpL = sanitizeState(nextL + 0.35f * (wgLpL - nextL), 4.0f);
+    wgLpR = sanitizeState(nextR + 0.35f * (wgLpR - nextR), 4.0f);
 
     delayBufL[static_cast<size_t>(delayWriteIdx)] = sanitizeState(wgLpL, 2.0f);
     delayBufR[static_cast<size_t>(delayWriteIdx)] = sanitizeState(wgLpR, 2.0f);
@@ -822,7 +854,7 @@ void SoundEngine::processPitchResonator(const EngineParams& p, float& outL, floa
     outR = lerpf(softLimit(sanitizeState(p.extInR, 8.0f), 2.0f), wgLpR, 0.78f);
 }
 
-// 14: Input: 8-Band Spectral Vocoder
+// 16: Input: 8-Band Spectral Vocoder
 void SoundEngine::processVocoder(const EngineParams& p, float& outL, float& outR) noexcept {
     const float dt = clampf(p.freqHz * invSr, 1.0e-5f, 0.42f);
     phasesL[0] = wrapPhase(phasesL[0] + dt);
@@ -856,10 +888,17 @@ void SoundEngine::processVocoder(const EngineParams& p, float& outL, float& outR
     outR = fastTanh(sumR * 3.8f) * 0.8f;
 }
 
-// 15: Input: Feedback Tape Tank
+// 17: Input: Feedback Tape Tank (click-free smoothed delay time)
 void SoundEngine::processFeedbackTank(const EngineParams& p, float& outL, float& outR) noexcept {
-    const float baseSamps = clampf(lerpf(320.0f, 9500.0f, p.texture * p.texture),
-                                   8.0f, static_cast<float>(kMaxDelaySamples - 16));
+    const float srScale = static_cast<float>(sr / 48000.0);
+    const float maxBase = static_cast<float>(kMaxDelaySamples - 32) / 1.20f;
+    const float targetBase = clampf(lerpf(320.0f, 9500.0f, p.texture * p.texture) * srScale,
+                                    8.0f, maxBase);
+    if (!tankDelaySeeded) {
+        smoothTankDelay.reset(targetBase);
+        tankDelaySeeded = true;
+    }
+    const float baseSamps = clampf(smoothTankDelay.process(targetBase), 8.0f, maxBase);
     const float tapL = readDelayHermite(delayBufL, delayWriteIdx, baseSamps);
     const float tapR = readDelayHermite(delayBufR, delayWriteIdx, baseSamps * 1.19f);
 
@@ -869,8 +908,8 @@ void SoundEngine::processFeedbackTank(const EngineParams& p, float& outL, float&
     const float inTankL = fastTanh(p.extInL + fb * (0.72f * tapL + 0.28f * tapR));
     const float inTankR = fastTanh(p.extInR + fb * (0.72f * tapR - 0.28f * tapL));
 
-    wgLpL = sanitize(inTankL + damp * (wgLpL - inTankL));
-    wgLpR = sanitize(inTankR + damp * (wgLpR - inTankR));
+    wgLpL = sanitizeState(inTankL + damp * (wgLpL - inTankL), 4.0f);
+    wgLpR = sanitizeState(inTankR + damp * (wgLpR - inTankR), 4.0f);
 
     delayBufL[static_cast<size_t>(delayWriteIdx)] = sanitizeState(wgLpL, 2.0f);
     delayBufR[static_cast<size_t>(delayWriteIdx)] = sanitizeState(wgLpR, 2.0f);
@@ -880,7 +919,7 @@ void SoundEngine::processFeedbackTank(const EngineParams& p, float& outL, float&
     outR = lerpf(softLimit(sanitizeState(p.extInR, 8.0f), 2.0f), tapR, 0.7f);
 }
 
-// 16: Lab Sine Osc — Calibration vacuum-tube sine oscillator with Lissajous quadrature drift
+// 12: Lab Sine Osc — Calibration vacuum-tube sine oscillator with Lissajous quadrature drift
 void SoundEngine::processLabSineOsc(const EngineParams& p, float& outL, float& outR) noexcept {
     const float targetTone = clamp01(p.tone);
     const float targetTex  = clamp01(p.texture);
@@ -968,7 +1007,7 @@ void SoundEngine::processLabSineOsc(const EngineParams& p, float& outL, float& o
     outR = sigR * 0.68f;
 }
 
-// 17: Heterodyne Drift — Soviet theremin & beat-frequency analog sine with organic vibrato
+// 13: Heterodyne Drift — Soviet theremin & beat-frequency analog sine with organic vibrato
 void SoundEngine::processHeterodyneDrift(const EngineParams& p, float& outL, float& outR) noexcept {
     const float targetTone = clamp01(p.tone);
     const float targetTex  = clamp01(p.texture);

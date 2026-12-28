@@ -248,6 +248,9 @@ private:
     FxBypassState tapeBypass, fltBypass, revBypass;
     float fxBypassStep = 1.0f / 480.0f;
 
+    dsp::OnePoleSmooth smoothMasterGain, smoothInputGain;
+    bool gainSmoothersSeeded = false;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MonolithAudioProcessor)
 };
 

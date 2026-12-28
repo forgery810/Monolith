@@ -26,7 +26,7 @@ public:
     static constexpr float kRmsThresh   = 0.5623413f;
 
     void prepare(double sampleRate) noexcept {
-        sr = std::max(8000.0, sampleRate);
+        sr = isFiniteDouble(sampleRate) ? std::max(8000.0, sampleRate) : 48000.0;
         const float srF = static_cast<float>(sr);
 
         lookaheadSamples = std::max(8, std::min(kBufSize - 8,

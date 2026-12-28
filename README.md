@@ -82,14 +82,14 @@ Master Output + Lookahead Brickwall Safety Limiter (-1 dBFS, DC Block, RMS Guard
   10. `10 Resonant Tube` — 6-mode stiff cylindrical modal bank excited by continuous friction/grains
   11. `11 Hydro Cavitation` — Deep sub-pressure bed + stochastic rising bubble cavitation chirps
   12. `12 Scrape FM Metal` — Chaotic noise-modulated metallic FM & asymmetrical wavefolding
-- **External Stereo Input Processors**:
-  13. `13 In: +36dB Tube` — 2x oversampled asymmetric triode + germanium diode overdrive
-  14. `14 In: Pitch Reson` — Real-time zero-crossing pitch tracker driving a stereo waveguide resonator
-  15. `15 In: 8B Vocoder` — 8-band stereo analysis/synthesis spectral vocoder
-  16. `16 In: Tape Tank` — Cross-coupled stereo delay tank with magnetic feedback saturation
 - **Smooth / Calibration Sine**:
-  17. `17 Lab Sine Osc` — Cold War acoustic-lab calibration sine oscillator with warm vacuum-tube harmonic bloom & binaural Lissajous quadrature drift
-  18. `18 Heterodyne Drift` — Soviet theremin & beat-frequency analog sine voice with hollow vocal harmonics, organic breathing vibrato & stereo heterodyne shimmer
+  13. `13 Lab Sine Osc` — Cold War acoustic-lab calibration sine oscillator with warm vacuum-tube harmonic bloom & binaural Lissajous quadrature drift
+  14. `14 Heterodyne Drift` — Soviet theremin & beat-frequency analog sine voice with hollow vocal harmonics, organic breathing vibrato & stereo heterodyne shimmer
+- **External Stereo Input Processors**:
+  15. `15 In: +36dB Tube` — 2x oversampled asymmetric triode + germanium diode overdrive
+  16. `16 In: Pitch Reson` — Real-time zero-crossing pitch tracker driving a stereo waveguide resonator
+  17. `17 In: 8B Vocoder` — 8-band stereo analysis/synthesis spectral vocoder
+  18. `18 In: Tape Tank` — Cross-coupled stereo delay tank with magnetic feedback saturation
 
 ### 2. Polyphonic & Microtonal Tuning Engine
 - **Poly 6V** with oldest-voice stealing, sustain pedal (`CC64`), and MPE (`Pitch Bend`, `Channel/Poly Pressure`, `CC74 Slide`).
@@ -106,6 +106,11 @@ Master Output + Lookahead Brickwall Safety Limiter (-1 dBFS, DC Block, RMS Guard
 - **Compact Preset Browser**: Step through 7 built-in factory patches (`Lab-09 Default`, `Init Clean`, `Submerged Hydrophone`, `Geiger Fallout`, `Glass Cathedral`, `Iron Foundry`, `Anechoic Sine Lab`) and user `.monolith` presets (`%APPDATA%\Forgery\Monolith\Presets` on Windows, `~/Library/Application Support/Forgery/Monolith/Presets` on macOS) with `<` / `>`, `SAVE`, and `INIT`. Presets store all parameters, all 4 scenes, modulation routes, FX chain order, theme, and loaded `.scl`/`.kbm` tuning.
 - **4 Morphable Performance Scenes (`I–IV`)**: Pre-loaded with `HYDROPHONE`, `RADIATION`, `GLASS MONOLITH`, and `IRON CATHEDRAL`. Arm **CAPTURE** (or right-click any scene button) to store your current state into a slot, right-click a scene button to **Rename** it inline, and sweep smoothly across all 4 states using the **Scene Morph** slider (with click-free generator, morph-mode, and filter transitions).
 - **Undo / Redo & Panic**: Header `UNDO` / `REDO` buttons (`Ctrl+Z` / `Ctrl+Y`) track parameter edits, scene recalls, and preset loads; **PANIC** immediately kills all active voices, clears reverb/spectral/delay tails, and disarms `DRONE LATCH` and `SPECTRAL FREEZE`.
+
+### 5. Hearing & Speaker Safety
+Monolith is designed for extreme sound design (self-oscillating filters, infinite reverb/spectral freeze, and `+36 dB` tube overdrive). To protect your ears and monitors, the output stage includes an always-on, stereo-linked lookahead brickwall limiter (`-1.0 dBFS` ceiling), DC blocker, NaN/Inf sanitization, and a sustained-RMS guard—verified across `44.1`–`192 kHz` by the `Monolith_DspSafetyTest` suite.
+
+Even with built-in peak limiting, sustained high-density drones can still be perceptually loud—start at a moderate monitoring volume, use a master-bus limiter when chaining downstream effects, and click **PANIC** anytime to immediately silence latched drones, frozen spectral buffers, and reverb tails.
 
 ---
 
